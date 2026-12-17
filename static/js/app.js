@@ -87,6 +87,7 @@
   let savedAvatar = localStorage.getItem(STORAGE_KEYS.AVATAR) || "female";
 
   let inRoom = false;
+  let hasInitializedLocalPos = false;
   let hasStoodUpThisVisit = false;
   let lastSessionDuration = 0;
   const ACTION_COOLDOWN_MS = 400;
@@ -500,6 +501,7 @@
   function leaveEkol() {
     if (!inRoom) return;
     inRoom = false;
+    hasInitializedLocalPos = false;
     clearStudyNotification();
     radio.pauseByUser();
     network.sendLeave();
@@ -518,6 +520,7 @@
 
   rejoinBtn.addEventListener("click", () => {
     exitScreen.classList.add("hidden");
+    hasInitializedLocalPos = false;
     hasStoodUpThisVisit = false;
     lastSessionDuration = 0;
     enterRoom({
@@ -538,8 +541,9 @@
         for (const p of list) {
           if (p.client_id === clientId) {
             if (preserveInFlight) {
-              localPlayer.total_study_seconds = p.total_study_seconds ?? localPlayer.total_study_seconds;
-            } else {
+              localPlayer.total_study_seconds =
+                p.total_study_seconds ?? localPlayer.total_study_seconds;
+            } else if (!hasInitializedLocalPos || p.is_studying || p.game_id) {
               localPlayer = {
                 ...localPlayer,
                 ...p,
@@ -549,7 +553,19 @@
               if (localPlayer.is_studying) {
                 triggerStudyNotification();
               }
+            } else {
+              // Client is the sole authority for walking (x, y); never rubber-band on reconnect
+              localPlayer.total_study_seconds =
+                p.total_study_seconds ?? localPlayer.total_study_seconds;
+              network.sendMove(
+                localPlayer.x,
+                localPlayer.y,
+                localPlayer.dir,
+                localPlayer.is_moving,
+                true
+              );
             }
+            hasInitializedLocalPos = true;
           } else {
             remotePlayers.set(p.client_id, {
               ...p,

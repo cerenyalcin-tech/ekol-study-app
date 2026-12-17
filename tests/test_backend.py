@@ -296,3 +296,33 @@ def test_billiards_and_foosball_max_4_and_mutual_exclusion(test_client: TestClie
     finally:
         for ws in sockets:
             ws.__exit__(None, None, None)
+
+
+def test_position_broadcast_excludes_sender(test_client: TestClient):
+    """Verify moving player never receives self-echo in 'positions' broadcast."""
+    import time
+
+    with test_client.websocket_connect("/ws") as ws1, test_client.websocket_connect("/ws") as ws2:
+        ws1.send_json(
+            {"type": "join", "client_id": "m1", "nickname": "Ali", "avatar_type": "male"}
+        )
+        ws1.receive_json()
+        ws2.send_json(
+            {"type": "join", "client_id": "m2", "nickname": "Veli", "avatar_type": "female"}
+        )
+        ws2.receive_json()
+        ws1.receive_json()  # drain player_joined for m2
+
+        ws1.send_json({"type": "move", "x": 820, "y": 500, "dir": "left", "is_moving": True})
+        time.sleep(0.15)  # allow ~12.5Hz broadcast loop tick
+
+        # ws2 must receive m1's position update
+        pos_msg = ws2.receive_json()
+        assert pos_msg["type"] == "positions"
+        assert pos_msg["updates"][0]["client_id"] == "m1"
+        assert pos_msg["updates"][0]["x"] == 820.0
+
+        # ws1 must NOT receive its own position update (ping replies immediately with pong)
+        ws1.send_json({"type": "ping"})
+        reply = ws1.receive_json()
+        assert reply["type"] == "pong"

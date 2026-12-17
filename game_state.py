@@ -993,7 +993,18 @@ class ConnectionManager:
                     )
             self.dirty_positions.clear()
             if updates:
-                await self.broadcast({"type": "positions", "updates": updates})
+                dead_clients: list[str] = []
+                for cid, ws in list(self.sockets.items()):
+                    filtered = [u for u in updates if u["client_id"] != cid]
+                    if not filtered:
+                        continue
+                    try:
+                        await ws.send_json({"type": "positions", "updates": filtered})
+                    except Exception:
+                        dead_clients.append(cid)
+                for cid in dead_clients:
+                    if cid in self.sockets:
+                        await self.handle_disconnect(cid, self.sockets.get(cid))
 
     async def _cleanup_loop(self) -> None:
         """Periodically clean up stale walking ghosts and expired study sessions."""

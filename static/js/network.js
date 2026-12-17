@@ -45,6 +45,7 @@
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) tryFastReconnect();
       });
+      window.addEventListener("focus", tryFastReconnect);
       window.addEventListener("online", tryFastReconnect);
     }
 
@@ -123,13 +124,17 @@
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (this.ws !== ws) return;
         this._stopHeartbeat();
         if (this.handlers.onStatus) {
           this.handlers.onStatus(this.intentionalClose ? "closed" : "reconnecting");
         }
         if (!this.intentionalClose && this.profile) {
+          // Do not spin reconnect loops if superseded by another tab or while hidden
+          if ((event && event.code === 4000) || document.hidden) {
+            return;
+          }
           this._scheduleReconnect();
         }
       };
@@ -140,7 +145,7 @@
     }
 
     _scheduleReconnect() {
-      if (this.reconnectTimer || this.intentionalClose) return;
+      if (this.reconnectTimer || this.intentionalClose || document.hidden) return;
       const delays = [1000, 2000, 4000, 8000, 15000];
       const delay = delays[Math.min(this.reconnectAttempts, delays.length - 1)];
       this.reconnectAttempts += 1;
