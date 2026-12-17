@@ -1,0 +1,31 @@
+{
+  "name": "EKOL — Kampüs Çalışma Alanı",
+  "short_name": "EKOL",
+  "description": "Mühendislik kafeteryasında arkadaşlarınla birlikte sanal ortamda ders çalış.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "tr",
+  "theme_color": "#e87735",
+  "background_color": "#221a17",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

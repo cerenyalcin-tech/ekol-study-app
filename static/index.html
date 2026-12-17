@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#e87735" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="EKOL" />
+  <title>EKOL — Kampüs Çalışma Alanı</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/css/style.css?v=6" />
+</head>
+<body>
+  <!-- Fullscreen Pixel-Art Cafeteria Canvas -->
+  <canvas id="game-canvas" aria-label="EKOL Kafeterya Haritası"></canvas>
+
+  <!-- In-Game HUD Layer -->
+  <div id="hud" class="hud hidden" aria-live="polite">
+    <!-- Top Bar -->
+    <header class="hud-top">
+      <div class="hud-left-cluster">
+        <div class="pill brand-pill">
+          <span class="brand-dot"></span>
+          <strong>EKOL</strong>
+        </div>
+        <div id="room-counts-pill" class="pill stats-pill">0 Kişi • 0 Çalışıyor</div>
+        <div id="study-timer-pill" class="pill timer-pill hidden">
+          <span class="pulse-dot"></span>
+          <span id="study-timer-text">Çalışıyor • 00:00:00</span>
+        </div>
+        <div id="conn-pill" class="pill conn-pill hidden">Yeniden bağlanıyor...</div>
+      </div>
+
+      <div class="hud-right-cluster">
+        <button id="profile-btn" class="icon-btn" type="button" title="Profili Düzenle" aria-label="Profili Düzenle">
+          <canvas id="hud-avatar-mini" width="24" height="32"></canvas>
+        </button>
+        <button id="top-leave-btn" class="pill-btn leave-btn" type="button">Çık</button>
+      </div>
+    </header>
+
+    <!-- Dismissible iOS Home-Screen Notification Tip -->
+    <div id="ios-tip-banner" class="ios-tip hidden" role="status">
+      <span>Bildirimler için paylaş menüsünden 'Ana Ekrana Ekle'yi seçebilirsin.</span>
+      <button id="ios-tip-close" type="button" aria-label="İpucunu kapat">✕</button>
+    </div>
+
+    <!-- Transient Turkish Toast -->
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- Bottom-Left: Retro Lo-Fi Radio Widget -->
+    <section class="radio-widget" aria-label="EKOL Lo-Fi Radyo">
+      <div class="radio-marquee-window">
+        <div id="radio-marquee" class="radio-marquee-track">
+          ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi   •   ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi
+        </div>
+      </div>
+      <div class="radio-controls">
+        <button id="radio-toggle-btn" class="radio-btn" type="button" aria-label="Radyoyu çal">▶</button>
+        <button id="radio-next-btn" class="radio-btn" type="button" aria-label="Sonraki parça">⏭</button>
+        <button id="radio-mute-btn" class="radio-btn" type="button" aria-label="Sesi kapat">🔊</button>
+      </div>
+    </section>
+
+    <!-- Bottom-Right: Mobile-First Touch Controls (D-pad + Action Cluster) -->
+    <section class="touch-cluster" aria-label="Hareket ve Eylem Kontrolleri">
+      <div class="action-stack">
+        <button id="post-stand-leave-btn" class="action-btn leave-action hidden" type="button">
+          Çık
+        </button>
+        <button id="primary-action-btn" class="action-btn is-disabled" type="button" disabled>
+          Otur
+        </button>
+      </div>
+
+      <div class="dpad" role="group" aria-label="Yön Tuşları">
+        <button id="dpad-up" class="dpad-btn dpad-up" type="button" aria-label="İleri">▲</button>
+        <button id="dpad-left" class="dpad-btn dpad-left" type="button" aria-label="Sol">◀</button>
+        <div class="dpad-center" aria-hidden="true"></div>
+        <button id="dpad-right" class="dpad-btn dpad-right" type="button" aria-label="Sağ">▶</button>
+        <button id="dpad-down" class="dpad-btn dpad-down" type="button" aria-label="Geri">▼</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Welcome / First-Visit Modal -->
+  <div id="welcome-modal" class="modal-backdrop">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+      <div class="modal-badge">MÜHENDİSLİK KAFETERYASI</div>
+      <h1 id="welcome-title">EKOL'e Hoş Geldin</h1>
+      <p class="modal-subtitle">
+        Kafeteryada boş bir masaya otur, kahveni al ve arkadaşlarınla birlikte ders çalış.
+      </p>
+
+      <form id="welcome-form" autocomplete="off">
+        <label class="field-label" for="welcome-nickname">Takma Ad</label>
+        <input
+          id="welcome-nickname"
+          class="text-input"
+          type="text"
+          maxlength="16"
+          placeholder="Örn: MühendisCan"
+          required
+        />
+
+        <span class="field-label">Karakterini Seç</span>
+        <div class="avatar-grid" id="welcome-avatar-grid">
+          <button type="button" class="avatar-card is-selected" data-avatar="female">
+            <canvas class="avatar-preview" data-avatar="female" width="48" height="64"></canvas>
+            <span>Kız</span>
+          </button>
+          <button type="button" class="avatar-card" data-avatar="male">
+            <canvas class="avatar-preview" data-avatar="male" width="48" height="64"></canvas>
+            <span>Erkek</span>
+          </button>
+          <button type="button" class="avatar-card" data-avatar="nonbinary">
+            <canvas class="avatar-preview" data-avatar="nonbinary" width="48" height="64"></canvas>
+            <span>Androjen</span>
+          </button>
+        </div>
+
+        <p id="welcome-error" class="form-error hidden"></p>
+        <button class="primary-submit-btn" type="submit">EKOL'e Gir</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Profile Edit Modal -->
+  <div id="profile-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+      <h2 id="profile-title">Profili Düzenle</h2>
+      <p id="profile-total-stats" class="modal-subtitle">Toplam Çalışma: 0 dk</p>
+
+      <form id="profile-form" autocomplete="off">
+        <label class="field-label" for="profile-nickname">Takma Ad</label>
+        <input
+          id="profile-nickname"
+          class="text-input"
+          type="text"
+          maxlength="16"
+          placeholder="Takma adın"
+          required
+        />
+
+        <span class="field-label">Karakter</span>
+        <div class="avatar-grid" id="profile-avatar-grid">
+          <button type="button" class="avatar-card" data-avatar="female">
+            <canvas class="avatar-preview" data-avatar="female" width="48" height="64"></canvas>
+            <span>Kız</span>
+          </button>
+          <button type="button" class="avatar-card" data-avatar="male">
+            <canvas class="avatar-preview" data-avatar="male" width="48" height="64"></canvas>
+            <span>Erkek</span>
+          </button>
+          <button type="button" class="avatar-card" data-avatar="nonbinary">
+            <canvas class="avatar-preview" data-avatar="nonbinary" width="48" height="64"></canvas>
+            <span>Androjen</span>
+          </button>
+        </div>
+
+        <p id="profile-error" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button id="profile-cancel-btn" class="secondary-btn" type="button">İptal</button>
+          <button class="primary-submit-btn" type="submit">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Exit Screen -->
+  <div id="exit-screen" class="modal-backdrop hidden">
+    <div class="modal-card exit-card" role="dialog" aria-modal="true" aria-labelledby="exit-title">
+      <div class="exit-cup-icon" aria-hidden="true">☕</div>
+      <h2 id="exit-title">EKOL'den çıkış yapıldı. Tekrar görüşmek üzere!</h2>
+      <p id="exit-summary" class="modal-subtitle">Harika bir çalışma seansıydı.</p>
+      <button id="rejoin-btn" class="primary-submit-btn" type="button">Tekrar Katıl</button>
+    </div>
+  </div>
+
+  <script src="/static/js/map_data.js?v=6"></script>
+  <script src="/static/js/sprites.js?v=6"></script>
+  <script src="/static/js/renderer.js?v=6"></script>
+  <script src="/static/js/input.js?v=6"></script>
+  <script src="/static/js/network.js?v=6"></script>
+  <script src="/static/js/radio.js?v=6"></script>
+  <script src="/static/js/app.js?v=6"></script>
+</body>
+</html>
