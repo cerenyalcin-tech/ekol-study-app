@@ -1,6 +1,7 @@
 # Environments & secrets
 .env
 .env.*
+!.env.example
 
 # Python bytecode & caches
 __pycache__/
@@ -23,3 +24,6 @@ ENV/
 # OS & editor artifacts
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/
+*.log

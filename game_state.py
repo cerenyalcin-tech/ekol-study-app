@@ -396,7 +396,7 @@ class ConnectionManager:
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
     def start_background_tasks(self) -> None:
-        """Launch periodic position broadcast and ghost/8h cleanup loops."""
+        """Launch periodic position broadcast and session/idle cleanup loops."""
         if self._bg_tasks:
             return
         self._bg_tasks = [

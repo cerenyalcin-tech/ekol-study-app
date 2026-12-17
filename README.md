@@ -1,44 +1,46 @@
-# EKOL — Kampüs Çalışma Alanı (2D Pixel-Art Multiplayer PWA)
+# EKOL
 
-EKOL is a mobile-first, 16-bit pixel-art multiplayer virtual study cafeteria inspired by a real university engineering cafeteria. All source code and architecture are in English, while 100% of the user-facing UI, notifications, and messages are in natural Turkish.
+A mobile-first multiplayer 2D pixel-art virtual study hall and campus cafeteria PWA built with FastAPI, HTML5 Canvas, and WebSockets. The codebase is in English while the user-facing interface, prompts, and notifications are in Turkish.
 
-## Features
-- **Zero-Friction Entry:** No login or OAuth. Nickname, avatar (`Kız`, `Erkek`, `Androjen`), and UUID `client_id` are persisted in `localStorage`.
-- **Live Single-Room Cafeteria:** Smooth multiplayer movement (~12.5 Hz WebSocket broadcast + client-side `lerp`), Y-sorted 2.5D pixel-art cafeteria with orange pillars, blue lattice canteen wall, Algida-style freezer, illuminated beverage fridges, sunlit windows, and dynamic steaming coffee cups per seated studier.
-- **Server-Truth Study Timer & Resilience:** Study durations are computed from the server's UTC `started_at` timestamp, persisted in PostgreSQL/SQLite, and survive mobile screen-locks or server restarts (with an 8-hour safety cap and 15-second ghost cleanup for disconnected walkers).
-- **Foreground-Only Lo-Fi Radio:** Built-in 6-track Web Audio API ambient lo-fi synth with scrolling marquee, automatically paused on `visibilitychange`, `pagehide`, and `blur`.
-- **PWA & Notifications:** Installable on Android & iOS with `"EKOL'desiniz"` Service Worker notifications while studying.
+**Live Demo:** https://ekol-study-app.onrender.com
+
+## Key Features
+
+- **Real-Time WebSocket Multiplayer:** Single shared cafeteria room with client-side movement authority, smooth peer interpolation, axis-separated collision sliding, and case-insensitive unique nicknames (including Turkish `I`/`ı` and `İ`/`i` normalization).
+- **92 Interactive Study Seats & Structured Timers:** 23 four-seat tables (`2-facing-2`) with server-authoritative study and break countdowns configured via scrollable wheel pickers (5 min–2 h study, 1–30 min break), dynamic steaming coffee cups per seated studier, Service Worker notifications, and automatic seat/idle cleanup.
+- **Short-Message Chat:** Collapsible chat widget capped at 10 words per message, rendered both in the chat log and as temporary pixel speech bubbles above players on the canvas.
+- **Canteen Order–Pay–Eat Flow:** Order items (`0 TL`) from the kitchen window, pay at the bottom cashier counter, and eat at any study table before starting a study session.
+- **Billiards & Foosball Mini-Games:** Interactive billiards (`Bilardo`) and foosball (`Langırt`) tables for up to 4 players per table with synchronized animations, ball-pocketing sequences, and team winner announcements.
+- **Foreground-Only Lo-Fi Radio:** Built-in lo-fi audio player unlocked cleanly on mobile Safari/Chrome user gestures and paused automatically when the app goes to the background or the screen locks.
+- **Zero-Auth Character Setup:** Persistent UUID `client_id`, nickname, 3 character bases with backpacks, and combinable `Kurdele` / `Kravat` accessories synced across clients.
+
+## Tech Stack
+
+- **Backend:** Python 3.12, FastAPI, Uvicorn, WebSockets, SQLAlchemy (async) + `asyncpg`
+- **Database:** PostgreSQL on Neon.tech (with automatic local SQLite fallback via `aiosqlite` when `DATABASE_URL` is unset)
+- **Frontend:** Vanilla JavaScript, HTML5 Canvas (procedural 16-bit pixel-art sprites), CSS, PWA (`manifest.json` + Service Worker)
+- **Deployment:** Render.com (`render.yaml`, `GET /health` keep-alive endpoint)
 
 ## Local Development
 
-```bash
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS / Linux:
-# source .venv/bin/activate
-
-pip install -r requirements.txt
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-
-If `DATABASE_URL` is not set, EKOL automatically uses a local SQLite database (`ekol_local.db`) for effortless local testing.
-
-## Deploying to Render.com + Neon.tech
-
-1. **Create a Neon.tech PostgreSQL Database:**
-   - Copy the Neon connection string (e.g. `postgresql://user:pass@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`).
-   - `db.py` automatically rewrites the scheme to `postgresql+asyncpg://`, strips `sslmode` / `channel_binding` query parameters, enforces `ssl="require"`, and sets `pool_pre_ping=True` + `pool_recycle=280` for Neon serverless stability.
-2. **Deploy on Render.com:**
-   - Connect your repository as a **Web Service** (or use `render.yaml`).
-   - **Build Command:** `pip install -r requirements.txt`
-   - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
-   - **Environment Variable:** Set `DATABASE_URL` to your Neon PostgreSQL connection string.
-3. **Keep-Alive (Optional for Render Free Tier):**
-   - Point an external uptime monitor (e.g. UptimeRobot / cron-job.org) to `GET https://<your-app>.onrender.com/health` every 10–14 minutes.
-
-## Running Backend Tests
-
-```bash
-pytest -v tests/test_backend.py
-```
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/cerenyalcin-tech/ekol-study-app.git
+   cd ekol-study-app
+   ```
+2. Install dependencies inside a Python virtual environment:
+   ```bash
+   python -m venv .venv
+   # Windows: .venv\Scripts\activate
+   # macOS / Linux: source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+3. Optional database configuration: copy `.env.example` to `.env` and set `DATABASE_URL` for PostgreSQL/Neon, or skip this step to use local SQLite (`ekol_local.db`) automatically.
+4. Start the server and run tests:
+   ```bash
+   uvicorn main:app --reload
+   # Open http://127.0.0.1:8000
+   ```
+   ```bash
+   pytest
+   ```

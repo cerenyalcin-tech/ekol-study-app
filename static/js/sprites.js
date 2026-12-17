@@ -452,45 +452,6 @@
     return canvas;
   }
 
-  function buildPillar(hasExtras = false) {
-    // Tall 2.5D pillar: 64px wide x 104px tall (bottom 64x64 aligns with pillar base)
-    const { canvas, ctx } = makeCanvas(64, 104);
-    // Floor contact shadow
-    px(ctx, 2, 98, 60, 6, "rgba(35, 22, 16, 0.22)");
-    // Main column shaft
-    px(ctx, 4, 2, 56, 98, "#8c3b19"); // outline
-    px(ctx, 6, 4, 44, 94, "#eb7d3c"); // bright front face
-    px(ctx, 6, 4, 8, 94, "#f69d5e");  // left sunlit highlight
-    px(ctx, 50, 4, 8, 94, "#c85b25"); // right 2.5D shadow face
-    // Base molding
-    px(ctx, 4, 94, 56, 6, "#5e3322");
-    px(ctx, 6, 95, 52, 3, "#8a5239");
-
-    if (hasExtras) {
-      // Price menu board mounted on front-left pillar (visible in EKOL photo)
-      px(ctx, 18, 22, 28, 34, "#40312a");
-      px(ctx, 20, 24, 24, 30, "#f5efe6");
-      px(ctx, 22, 26, 20, 4, "#e4783a");
-      for (let r = 0; r < 5; r++) {
-        px(ctx, 22, 33 + r * 4, 13, 2, "#766960");
-        px(ctx, 38, 33 + r * 4, 4, 2, "#c85b25");
-      }
-      // Small black wire snack rack leaning on lower front-left pillar
-      px(ctx, 8, 62, 48, 32, "#242226");
-      px(ctx, 10, 64, 44, 28, "#35333a");
-      // Colorful snack bags on rack
-      const bagColors = ["#e34f44", "#f0b63a", "#4fa568", "#488ad1", "#d96aa2"];
-      for (let row = 0; row < 3; row++) {
-        px(ctx, 10, 72 + row * 9, 44, 1, "#625e68");
-        for (let col = 0; col < 5; col++) {
-          px(ctx, 12 + col * 8, 65 + row * 9, 6, 6, bagColors[(row + col) % bagColors.length]);
-          px(ctx, 13 + col * 8, 66 + row * 9, 2, 2, "rgba(255,255,255,0.45)");
-        }
-      }
-    }
-    return canvas;
-  }
-
   function buildTable() {
     // Widened white cafeteria table (72x64) for crisp 2-facing-2 seating
     const { canvas, ctx } = makeCanvas(72, 64);
@@ -597,36 +558,6 @@
     px(ctx, 2, 3, 2, 1, "#7b8ca3");
     px(ctx, 2, 5, 2, 1, "#7b8ca3");
     px(ctx, 7, 4, 2, 1, "#c76c44");
-    return canvas;
-  }
-
-  function buildFreezer() {
-    // Bright red Algida-style ice-cream chest freezer (76x54)
-    const { canvas, ctx } = makeCanvas(76, 54);
-    px(ctx, 2, 48, 72, 6, "rgba(25, 15, 12, 0.25)");
-    px(ctx, 2, 4, 72, 44, "#38181a");
-    // Top white sliding glass lid
-    px(ctx, 4, 6, 68, 18, "#f2f5f8");
-    px(ctx, 6, 8, 30, 13, "#d3e6f2");
-    px(ctx, 39, 8, 31, 13, "#c4dcea");
-    px(ctx, 8, 10, 12, 2, "#ffffff");
-    px(ctx, 41, 10, 12, 2, "#ffffff");
-    // Bright red cabinet body
-    px(ctx, 4, 24, 68, 22, "#d81f2a");
-    px(ctx, 4, 24, 68, 3, "#f24852");
-    px(ctx, 4, 42, 68, 4, "#a1141c");
-    // Algida-style white heart badge
-    px(ctx, 32, 28, 12, 9, "#ffffff");
-    px(ctx, 33, 29, 4, 3, "#d81f2a");
-    px(ctx, 39, 29, 4, 3, "#d81f2a");
-    px(ctx, 34, 32, 8, 2, "#d81f2a");
-    px(ctx, 36, 34, 4, 2, "#d81f2a");
-    // Decorative yellow/cream cone stripe
-    px(ctx, 12, 31, 12, 6, "#f7c443");
-    px(ctx, 52, 31, 12, 6, "#f7c443");
-    // Wheels
-    px(ctx, 8, 47, 5, 3, "#242224");
-    px(ctx, 63, 47, 5, 3, "#242224");
     return canvas;
   }
 
@@ -779,22 +710,6 @@
     return canvas;
   }
 
-  function buildWaterCooler() {
-    const { canvas, ctx } = makeCanvas(34, 48);
-    px(ctx, 4, 42, 26, 5, "rgba(25,20,18,0.2)");
-    // Blue 19L damacana jug
-    px(ctx, 9, 2, 16, 16, "#2c5f8a");
-    px(ctx, 11, 4, 12, 13, "#6ebae8");
-    px(ctx, 13, 5, 3, 9, "#bde6fc");
-    // White dispenser body
-    px(ctx, 6, 17, 22, 26, "#4d525c");
-    px(ctx, 8, 19, 18, 22, "#f4f1ea");
-    px(ctx, 10, 22, 14, 7, "#cfd7de");
-    px(ctx, 12, 24, 3, 3, "#3b82d6");
-    px(ctx, 19, 24, 3, 3, "#d94338");
-    return canvas;
-  }
-
   function buildWCDoor() {
     // 48x70 decorative WC door with crisp pixel 'WC' sign plaque
     const { canvas, ctx } = makeCanvas(48, 70);
@@ -856,7 +771,7 @@
   }
 
   function buildFoodWindow() {
-    // 72x56 warm lit kitchen order pass-through window behind red freezer
+    // 72x56 warm lit kitchen order pass-through window
     const { canvas, ctx } = makeCanvas(72, 56);
     px(ctx, 2, 2, 68, 52, "#352c28");
     // Warm lit kitchen interior
@@ -1129,8 +1044,6 @@
       blueWallTile: buildBlueCanteenWallTile(),
       orangeWallTile: buildOrangeWallTile(),
       creamWallTile: buildCreamWallTile(),
-      pillarPlain: buildPillar(false),
-      pillarExtras: buildPillar(true),
       table: buildTable(),
       chairs: {
         n: buildChair("n"),
@@ -1153,7 +1066,6 @@
       wallTV: buildWallTV(),
       fireBox: buildFireBox(),
       exitSign: buildExitSign(),
-      waterCooler: buildWaterCooler(),
       wcDoor: buildWCDoor(),
       glassExitNorth: buildGlassExitNorth(),
       glassExitSouth: buildGlassExitSouth(),

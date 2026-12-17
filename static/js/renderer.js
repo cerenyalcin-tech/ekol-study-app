@@ -130,7 +130,7 @@
       ctx.fillStyle = "#c7c0b6";
       ctx.fillRect(MapData.BACK_RAIL.x + 2, MapData.BACK_RAIL.y + 11, MapData.BACK_RAIL.w - 4, 3);
 
-      // Decorative WC entrance next to water dispenser
+      // Decorative WC entrance along the north wall
       ctx.drawImage(S.wcDoor, MapData.WC_DOOR.x, MapData.WC_DOOR.y);
 
       // 2nd Glass Exit Door on North wall + green exit sign + floor welcome mat

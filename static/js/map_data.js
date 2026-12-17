@@ -160,7 +160,7 @@
     { id: "npc_abla", kind: "abla", x: 60, y: 482, dir: "right", sortY: 482 },
   ];
 
-  // Decorative flush back wall rail, water dispenser, WC door, and 2 additional exits
+  // Decorative flush back wall rail, WC door, and north/south exits
   const BACK_RAIL = {
     x: 462,
     y: 88,
