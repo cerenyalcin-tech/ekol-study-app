@@ -13,8 +13,8 @@
     { id: 1, col: "#e8c038", x: 74, y: 27, phase: 0.4 },
     { id: 2, col: "#d63b34", x: 83, y: 20, phase: 1.5 },
     { id: 3, col: "#2d6ad6", x: 83, y: 34, phase: 2.7 },
-    { id: 4, col: "#1e1f24", x: 93, y: 23, phase: 3.6 },
-    { id: 5, col: "#e87835", x: 93, y: 31, phase: 4.8 },
+    { id: 4, col: "#e87835", x: 93, y: 23, phase: 3.6 },
+    { id: 8, col: "#1a1b20", x: 93, y: 31, phase: 4.8 },
   ];
 
   class EkolRenderer {
@@ -692,7 +692,11 @@
             ctx.drawImage(S.table, table.cx - 36, table.cy - 27);
             for (const { seat, occupant } of activeSpots) {
               if (occupant.is_eating) {
-                ctx.drawImage(S.foodPlate, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 5));
+                if (MapData.isDrinkItem(occupant.order_item)) {
+                  ctx.drawImage(S.coffeeCup, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 7));
+                } else {
+                  ctx.drawImage(S.foodPlate, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 5));
+                }
               } else {
                 // Tiny open notebook next to cup + 1 coffee cup per seated studier
                 ctx.drawImage(S.notebook, Math.round(seat.cup_x - 11), Math.round(seat.cup_y - 5));
@@ -906,7 +910,7 @@
       const remainingSet =
         match && match.active && Array.isArray(match.remaining_balls)
           ? new Set(match.remaining_balls)
-          : new Set([1, 2, 3, 4, 5]);
+          : new Set([1, 2, 3, 4, 8]);
 
       const u = shotAnim
         ? Math.max(0, Math.min(1, (nowPerf - shotAnim.startedAtMs) / shotAnim.durationMs))

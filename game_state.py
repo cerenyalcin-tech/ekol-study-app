@@ -43,6 +43,8 @@ IDLE_FREE_ROAM_TIMEOUT_SECONDS = 15 * 60  # 15-minute idle kick for free-roaming
 MAX_CHAT_WORDS = 10
 MAX_CHAT_CHARS = 70
 BILLIARDS_TOTAL_BALLS = 5
+BILLIARDS_COLORED_BALL_IDS: tuple[int, ...] = (1, 2, 3, 4)
+BILLIARDS_BLACK_BALL_ID = 8
 BILLIARDS_TURN_TIMEOUT_SECONDS = 4.0
 BILLIARDS_FINISH_DELAY_SECONDS = 1.1
 FOOSBALL_TOTAL_ROUNDS = 7
@@ -52,6 +54,7 @@ EATING_DURATION_SECONDS = 5.0
 NICKNAME_TAKEN_MESSAGE = (
     "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin."
 )
+UNPAID_ORDER_LOCK_MESSAGE = "Önce kasada ödeme yapmalısın!"
 
 MENU_ITEMS: tuple[str, ...] = (
     "Simit",
@@ -1135,6 +1138,18 @@ class ConnectionManager:
                 )
                 return
 
+            if player.order_item and not player.order_paid:
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "sit_rejected",
+                        "code": "UNPAID_ORDER",
+                        "message": UNPAID_ORDER_LOCK_MESSAGE,
+                        "action_seq": action_seq,
+                    },
+                )
+                return
+
             for other_id, other in self.players.items():
                 if other_id != client_id and other.seat_id == seat_id:
                     await self.send_personal(
@@ -1474,7 +1489,9 @@ class ConnectionManager:
         match.score_a = 0
         match.score_b = 0
         match.total_balls = BILLIARDS_TOTAL_BALLS
-        match.remaining_balls = list(range(1, BILLIARDS_TOTAL_BALLS + 1))
+        colored_balls = list(BILLIARDS_COLORED_BALL_IDS)
+        random.shuffle(colored_balls)
+        match.remaining_balls = colored_balls + [BILLIARDS_BLACK_BALL_ID]
         match.last_shot = None
         match.round_num = 0
         match.taps_a = 0
@@ -1509,7 +1526,10 @@ class ConnectionManager:
         if match is None or gt is None or not match.remaining_balls:
             return None
 
-        ball_id = match.remaining_balls.pop(0)
+        if len(match.remaining_balls) > 1 and match.remaining_balls[0] == BILLIARDS_BLACK_BALL_ID:
+            ball_id = match.remaining_balls.pop(1)
+        else:
+            ball_id = match.remaining_balls.pop(0)
         pocket_index = random.randint(0, 5)
         shooter_team = get_slot_team(gt, shooter.game_slot)
         participants = [p for p in self.players.values() if p.game_id == game_id]
@@ -1885,6 +1905,17 @@ class ConnectionManager:
                     {
                         "type": "play_rejected",
                         "message": "Oynamak için önce masadan kalkmalısın.",
+                        "action_seq": action_seq,
+                    },
+                )
+                return
+            if player.order_item and not player.order_paid:
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "play_rejected",
+                        "code": "UNPAID_ORDER",
+                        "message": UNPAID_ORDER_LOCK_MESSAGE,
                         "action_seq": action_seq,
                     },
                 )

@@ -512,7 +512,21 @@ def test_canteen_order_pay_eat_and_autostand_flow(
         assert ordered["order_item"] == "Full Karışık Bazlama Tost"
         assert ordered["order_paid"] is False
 
-        # 2. Pay at Cashier
+        # Unpaid order MUST block sitting and playing billiards/foosball until paid
+        ws1.send_json({"type": "sit", "seat_id": "t03_tl", "action_seq": 1})
+        sit_locked = ws1.receive_json()
+        assert sit_locked["type"] == "sit_rejected"
+        assert sit_locked["code"] == "UNPAID_ORDER"
+        assert "ödeme" in sit_locked["message"]
+
+        for gid in ("billiards_1", "foosball_1"):
+            ws1.send_json({"type": "play", "game_id": gid, "action_seq": 2})
+            play_locked = ws1.receive_json()
+            assert play_locked["type"] == "play_rejected"
+            assert play_locked["code"] == "UNPAID_ORDER"
+            assert "ödeme" in play_locked["message"]
+
+        # 2. Pay at Cashier -> lifts unpaid lock immediately
         ws1.send_json({"type": "pay_food", "item": "Full Karışık Bazlama Tost"})
         paid = ws1.receive_json()
         assert paid["type"] == "player_order_updated"
@@ -600,7 +614,9 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
         assert turn_err["code"] == "NOT_YOUR_TURN"
 
         # Take 4 manual shots across turns (gm-1 -> gm-2 -> gm-3 -> gm-1)
+        # Colored balls (1..4) must all be pocketed before black 8-ball
         turn_sockets = [ws1, ws2, ws3, ws1]
+        pocketed_first_four = []
         for idx, shooter_ws in enumerate(turn_sockets, start=1):
             shooter_ws.send_json({"type": "game_action"})
             fx1 = ws1.receive_json()
@@ -608,18 +624,22 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
             ws3.receive_json()
             assert fx1["type"] == "game_action_fx"
             assert fx1["kind"] == "billiards_shot"
-            assert fx1["ball_id"] == idx
+            assert fx1["ball_id"] != 8
+            pocketed_first_four.append(fx1["ball_id"])
             assert 0 <= fx1["pocket_index"] <= 5
             assert len(fx1["match"]["remaining_balls"]) == 5 - idx
+            assert fx1["match"]["remaining_balls"][-1] == 8
 
-        # Ball 5: wait > 0.35s for AFK auto-shot fallback (gm-2's turn) + 0.08s finish delay
+        assert set(pocketed_first_four) == {1, 2, 3, 4}
+
+        # Ball 5 (Black 8-ball): wait > 0.35s for AFK auto-shot fallback (gm-2's turn) + 0.08s finish delay
         time.sleep(0.55)
         b5_fx = ws1.receive_json()
         ws2.receive_json()
         ws3.receive_json()
         assert b5_fx["type"] == "game_action_fx"
         assert b5_fx["auto"] is True
-        assert b5_fx["ball_id"] == 5
+        assert b5_fx["ball_id"] == 8
         assert b5_fx["match"]["remaining_balls"] == []
         assert b5_fx["match"]["match_id"] >= 1
         end1 = ws1.receive_json()

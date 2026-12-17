@@ -74,6 +74,10 @@
     return MapData.isDrinkItem(item) ? "içebilirsin" : "yiyebilirsin";
   }
 
+  function hasUnpaidOrder() {
+    return Boolean(localPlayer.order_item && !localPlayer.order_paid);
+  }
+
   // DOM References
   const canvas = document.getElementById("game-canvas");
   const hud = document.getElementById("hud");
@@ -1184,6 +1188,10 @@
     }
 
     if (nearestGameTable) {
+      if (hasUnpaidOrder()) {
+        showToast("Önce kasada ödeme yapmalısın!");
+        return;
+      }
       const usedSlots = new Set();
       for (const rp of remotePlayers.values()) {
         if (rp.game_id === nearestGameTable.game_id && rp.game_slot !== null && rp.game_slot !== undefined) {
@@ -1214,6 +1222,10 @@
     }
 
     if (nearestSeat) {
+      if (hasUnpaidOrder()) {
+        showToast("Önce kasada ödeme yapmalısın!");
+        return;
+      }
       if (localPlayer.order_item && localPlayer.order_paid) {
         lockActionCooldown();
         const seq = ++localActionSeq;
