@@ -79,10 +79,10 @@
       h: 72,
       collider: { x: 250, y: 146, w: 120, h: 64 },
       slots: [
-        { slot_index: 0, play_x: 288, play_y: 132, play_dir: "down", stand_x: 288, stand_y: 120 },
-        { slot_index: 1, play_x: 332, play_y: 224, play_dir: "up", stand_x: 332, stand_y: 238 },
-        { slot_index: 2, play_x: 232, play_y: 178, play_dir: "right", stand_x: 218, stand_y: 178 },
-        { slot_index: 3, play_x: 388, play_y: 178, play_dir: "left", stand_x: 402, stand_y: 178 },
+        { slot_index: 0, play_x: 282, play_y: 132, play_dir: "down", stand_x: 282, stand_y: 118, team: "A" },
+        { slot_index: 1, play_x: 282, play_y: 224, play_dir: "up", stand_x: 282, stand_y: 240, team: "B" },
+        { slot_index: 2, play_x: 338, play_y: 132, play_dir: "down", stand_x: 338, stand_y: 118, team: "A" },
+        { slot_index: 3, play_x: 338, play_y: 224, play_dir: "up", stand_x: 338, stand_y: 240, team: "B" },
       ],
     },
     ...[518, 656, 794].map((cx, i) => ({
@@ -95,10 +95,10 @@
       h: 54,
       collider: { x: cx - 40, y: 152, w: 80, h: 52 },
       slots: [
-        { slot_index: 0, play_x: cx - 18, play_y: 142, play_dir: "down", stand_x: cx - 18, stand_y: 130 },
-        { slot_index: 1, play_x: cx + 18, play_y: 142, play_dir: "down", stand_x: cx + 18, stand_y: 130 },
-        { slot_index: 2, play_x: cx - 18, play_y: 216, play_dir: "up", stand_x: cx - 18, stand_y: 228 },
-        { slot_index: 3, play_x: cx + 18, play_y: 216, play_dir: "up", stand_x: cx + 18, stand_y: 228 },
+        { slot_index: 0, play_x: cx - 18, play_y: 142, play_dir: "down", stand_x: cx - 18, stand_y: 130, team: "A" },
+        { slot_index: 1, play_x: cx - 18, play_y: 216, play_dir: "up", stand_x: cx - 18, stand_y: 228, team: "B" },
+        { slot_index: 2, play_x: cx + 18, play_y: 142, play_dir: "down", stand_x: cx + 18, stand_y: 130, team: "A" },
+        { slot_index: 3, play_x: cx + 18, play_y: 216, play_dir: "up", stand_x: cx + 18, stand_y: 228, team: "B" },
       ],
     })),
   ];
@@ -292,6 +292,7 @@
     "Poğaça",
     "Börek",
     "Tost",
+    "Full Karışık Bazlama Tost",
     "Köfte",
     "Döner",
     "Adana",

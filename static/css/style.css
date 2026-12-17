@@ -46,6 +46,11 @@ body {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   touch-action: none;
+  cursor: grab;
+}
+
+#game-canvas.is-panning {
+  cursor: grabbing;
 }
 
 /* HUD Overlay */
@@ -270,6 +275,44 @@ body {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   pointer-events: none;
   z-index: 21;
+}
+
+.recenter-cam-btn {
+  position: absolute;
+  top: calc(54px + var(--safe-top));
+  right: calc(10px + var(--safe-right));
+  border-color: rgba(244, 180, 76, 0.82);
+  background: rgba(34, 24, 18, 0.92);
+  color: #ffe8b8;
+  font-size: 12px;
+  padding: 6px 11px;
+  pointer-events: auto;
+  z-index: 24;
+}
+
+.goal-banner {
+  position: absolute;
+  top: calc(102px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 20px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(26, 78, 42, 0.97) 0%, rgba(16, 48, 28, 0.97) 100%);
+  border: 2.5px solid #ffd15c;
+  color: #fff6c2;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: 24;
+  animation: ekol-goal-pop 0.25s ease-out;
+}
+
+@keyframes ekol-goal-pop {
+  0% { transform: translateX(-50%) scale(0.8); opacity: 0; }
+  100% { transform: translateX(-50%) scale(1); opacity: 1; }
 }
 
 .winner-banner {
@@ -622,6 +665,23 @@ body {
   background: rgba(44, 118, 204, 0.95);
   border-color: #b8dcff;
   box-shadow: 0 0 16px rgba(66, 146, 232, 0.52);
+}
+
+.action-btn.is-pulse-cta {
+  background: linear-gradient(180deg, rgba(46, 148, 240, 0.98) 0%, rgba(28, 102, 198, 0.98) 100%);
+  border-color: #ffe28a;
+  animation: ekol-cta-pulse 0.85s ease-in-out infinite;
+}
+
+@keyframes ekol-cta-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 12px rgba(255, 214, 92, 0.65);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 24px rgba(255, 214, 92, 0.95);
+  }
 }
 
 .action-btn.is-break-ready {

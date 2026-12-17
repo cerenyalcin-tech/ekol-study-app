@@ -79,10 +79,12 @@
   const profileBtn = document.getElementById("profile-btn");
   const topLeaveBtn = document.getElementById("top-leave-btn");
   const postStandLeaveBtn = document.getElementById("post-stand-leave-btn");
+  const recenterCamBtn = document.getElementById("recenter-cam-btn");
   const gameActionBtn = document.getElementById("game-action-btn");
   const primaryActionBtn = document.getElementById("primary-action-btn");
   const toastEl = document.getElementById("toast");
   const graceBannerEl = document.getElementById("grace-banner");
+  const goalBannerEl = document.getElementById("goal-banner");
   const winnerBannerEl = document.getElementById("winner-banner");
   const iosTipBanner = document.getElementById("ios-tip-banner");
   const iosTipClose = document.getElementById("ios-tip-close");
@@ -172,6 +174,7 @@
   let localActionSeq = 0;
   let inFlightAction = null;
   let toastTimer = null;
+  let goalTimer = null;
   let winnerTimer = null;
   let swReg = null;
   let graceNotifiedForEndIso = null;
@@ -224,6 +227,16 @@
     toastTimer = window.setTimeout(() => {
       toastEl.classList.add("hidden");
     }, 3200);
+  }
+
+  function showGoalBanner(message) {
+    if (!goalBannerEl) return;
+    goalBannerEl.textContent = message;
+    goalBannerEl.classList.remove("hidden");
+    if (goalTimer) clearTimeout(goalTimer);
+    goalTimer = window.setTimeout(() => {
+      goalBannerEl.classList.add("hidden");
+    }, 1050);
   }
 
   function showWinnerBanner(message) {
@@ -353,6 +366,18 @@
     onMessage: handleServerMessage,
   });
 
+  function isAnyModalOpen() {
+    return (
+      !welcomeModal.classList.contains("hidden") ||
+      !profileModal.classList.contains("hidden") ||
+      !menuModal.classList.contains("hidden") ||
+      !cashierModal.classList.contains("hidden") ||
+      !studyPickerModal.classList.contains("hidden") ||
+      !breakPickerModal.classList.contains("hidden") ||
+      !exitScreen.classList.contains("hidden")
+    );
+  }
+
   const input = new EkolInput({
     dpadButtons: {
       up: document.getElementById("dpad-up"),
@@ -362,16 +387,82 @@
     },
     onAction: handlePrimaryAction,
     isBlocked: () =>
-      !inRoom ||
-      !welcomeModal.classList.contains("hidden") ||
-      !profileModal.classList.contains("hidden") ||
-      !menuModal.classList.contains("hidden") ||
-      !cashierModal.classList.contains("hidden") ||
-      !studyPickerModal.classList.contains("hidden") ||
-      !breakPickerModal.classList.contains("hidden") ||
-      !exitScreen.classList.contains("hidden") ||
-      document.activeElement === chatInput,
+      !inRoom || isAnyModalOpen() || document.activeElement === chatInput,
   });
+
+  // Free-Look Camera Panning (touch-drag on mobile, left-click drag on PC)
+  let panPointerId = null;
+  let panStartX = 0;
+  let panStartY = 0;
+  let panLastX = 0;
+  let panLastY = 0;
+  let panMoved = false;
+
+  function cancelPanAndRecenter() {
+    panPointerId = null;
+    panMoved = false;
+    canvas.classList.remove("is-panning");
+    renderer.recenterCamera();
+    if (recenterCamBtn) recenterCamBtn.classList.add("hidden");
+  }
+
+  if (recenterCamBtn) {
+    recenterCamBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelPanAndRecenter();
+    });
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!inRoom || isAnyModalOpen() || e.target !== canvas || panPointerId !== null) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    panPointerId = e.pointerId;
+    panStartX = e.clientX;
+    panStartY = e.clientY;
+    panLastX = e.clientX;
+    panLastY = e.clientY;
+    panMoved = false;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {
+      // Ignore if pointer capture is unavailable
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== panPointerId) return;
+    if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+      panPointerId = null;
+      panMoved = false;
+      canvas.classList.remove("is-panning");
+      return;
+    }
+    const dx = e.clientX - panLastX;
+    const dy = e.clientY - panLastY;
+    if (!panMoved) {
+      if (Math.hypot(e.clientX - panStartX, e.clientY - panStartY) < 4) return;
+      panMoved = true;
+      canvas.classList.add("is-panning");
+    }
+    renderer.panByScreenDelta(dx, dy, localPlayer);
+    panLastX = e.clientX;
+    panLastY = e.clientY;
+    if (recenterCamBtn) {
+      recenterCamBtn.classList.toggle("hidden", !renderer.isPannedAway(localPlayer));
+    }
+  });
+
+  const endCanvasPan = (e) => {
+    if (e.pointerId !== panPointerId) return;
+    panPointerId = null;
+    panMoved = false;
+    canvas.classList.remove("is-panning");
+  };
+  canvas.addEventListener("pointerup", endCanvasPan);
+  canvas.addEventListener("pointercancel", endCanvasPan);
+  canvas.addEventListener("lostpointercapture", endCanvasPan);
 
   // Avatar & Accessory selectors + live animated sprite previews
   function setupAvatarSelector(gridEl, initialAvatar) {
@@ -658,12 +749,22 @@
     const gt = MapData.GAME_TABLES[localPlayer.game_id];
     const match = gameMatches.get(localPlayer.game_id);
     const parts = [gt ? gt.label : "Oyun"];
-    if (match && match.active && match.ends_at) {
-      const rem = Math.max(0, Math.ceil((Date.parse(match.ends_at) - network.getServerNowMs()) / 1000));
-      if (rem > 0) parts.push(`${rem}sn`);
-    }
-    if (gt && gt.kind === "billiards" && match && match.turn_nickname) {
-      parts.push(`Sıra: ${match.turn_nickname}`);
+    if (gt && gt.kind === "billiards") {
+      parts.push(`Takım A: ${match ? match.score_a ?? 0 : 0} • Takım B: ${match ? match.score_b ?? 0 : 0}`);
+      if (match && match.turn_nickname) {
+        let turnStr = `Sıra: ${match.turn_nickname}`;
+        if (match.active && match.ends_at) {
+          const rem = Math.max(0, Math.ceil((Date.parse(match.ends_at) - network.getServerNowMs()) / 1000));
+          if (rem > 0) turnStr += ` (${rem}sn)`;
+        }
+        parts.push(turnStr);
+      }
+    } else if (match && match.active) {
+      parts.push(`Tur ${match.round_num || 1}/${match.total_rounds || 7}`);
+      parts.push(`${match.score_a ?? 0} - ${match.score_b ?? 0}`);
+      if (match.phase === "goal") {
+        parts.push("GOL!");
+      }
     }
     gameMatchPill.textContent = parts.join(" • ");
     gameMatchPill.classList.remove("hidden");
@@ -717,17 +818,22 @@
         const match = gameMatches.get(localPlayer.game_id);
         gameActionBtn.classList.remove("hidden");
         if (gt && gt.kind === "billiards") {
+          const isFinishing = Boolean(match && match.phase === "finishing");
           const isMyTurn =
-            !match || !match.turn_client_id || match.turn_client_id === clientId;
+            !isFinishing &&
+            (!match || !match.turn_client_id || match.turn_client_id === clientId);
           gameActionBtn.textContent = "Dağıt!";
           gameActionBtn.disabled = !isMyTurn;
           gameActionBtn.className = isMyTurn
-            ? "action-btn game-action-btn"
+            ? "action-btn game-action-btn is-pulse-cta"
             : "action-btn is-disabled";
         } else {
+          const inGoalPause = Boolean(match && match.phase === "goal");
           gameActionBtn.textContent = "Çevir!";
-          gameActionBtn.disabled = false;
-          gameActionBtn.className = "action-btn game-action-btn";
+          gameActionBtn.disabled = inGoalPause;
+          gameActionBtn.className = inGoalPause
+            ? "action-btn is-disabled"
+            : "action-btn game-action-btn is-pulse-cta";
         }
       }
     } else if (nearCashier) {
@@ -1136,21 +1242,26 @@
   if (gameActionBtn) {
     let lastGameActionMs = 0;
     gameActionBtn.addEventListener("pointerdown", (e) => {
+      if (gameActionBtn.disabled || !inRoom || !localPlayer.game_id) {
+        return;
+      }
+      const gt = MapData.GAME_TABLES[localPlayer.game_id];
+      const isBilliards = Boolean(gt && gt.kind === "billiards");
+      const cooldown = isBilliards ? 350 : 110;
       const nowMs = performance.now();
-      if (
-        gameActionBtn.disabled ||
-        !inRoom ||
-        !localPlayer.game_id ||
-        nowMs - lastGameActionMs < 350
-      ) {
+      if (nowMs - lastGameActionMs < cooldown) {
         return;
       }
       e.preventDefault();
       e.stopPropagation();
       lastGameActionMs = nowMs;
-      const gt = MapData.GAME_TABLES[localPlayer.game_id];
-      const fxKind = gt && gt.kind === "billiards" ? "billiards_shot" : "foosball_spin";
-      renderer.triggerGameFx(localPlayer.game_id, fxKind);
+      if (!isBilliards && gt) {
+        const slot =
+          localPlayer.game_slot !== null && gt.slots[localPlayer.game_slot]
+            ? gt.slots[localPlayer.game_slot]
+            : null;
+        renderer.triggerFoosballSpin(localPlayer.game_id, slot && slot.team ? slot.team : "A");
+      }
       network.sendGameAction();
     });
   }
@@ -1296,6 +1407,7 @@
     if (!inRoom) return;
     inRoom = false;
     hasInitializedLocalPos = false;
+    cancelPanAndRecenter();
     clearStudyNotification();
     clearBreakNotification();
     radio.pauseByUser();
@@ -1571,6 +1683,7 @@
       case "kicked": {
         inRoom = false;
         hasInitializedLocalPos = false;
+        cancelPanAndRecenter();
         localPlayer.is_studying = false;
         localPlayer.on_break = false;
         localPlayer.in_study_grace = false;
@@ -1870,7 +1983,37 @@
           gameMatches.set(msg.game_id, msg.match);
         }
         if (msg.game_id) {
-          renderer.triggerGameFx(msg.game_id, msg.kind);
+          if (msg.kind === "billiards_shot") {
+            renderer.triggerBilliardsShot(msg.game_id, msg);
+          } else if (msg.kind === "foosball_spin") {
+            renderer.triggerFoosballSpin(msg.game_id, msg.team);
+          } else {
+            renderer.triggerGameFx(msg.game_id, msg.kind);
+          }
+        }
+        updateActionButtons();
+        break;
+      }
+
+      case "foosball_goal": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
+        }
+        if (msg.game_id) {
+          renderer.triggerFoosballGoal(msg.game_id, msg.scorer_team);
+        }
+        if (localPlayer.game_id && localPlayer.game_id === msg.game_id) {
+          showGoalBanner(
+            `⚽ GOL! Tur ${msg.round_num}/${msg.total_rounds} • ${msg.score_a} - ${msg.score_b}`
+          );
+        }
+        updateActionButtons();
+        break;
+      }
+
+      case "foosball_round_started": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
         }
         updateActionButtons();
         break;
@@ -1982,6 +2125,7 @@
       profile.accessory
     );
     inRoom = true;
+    cancelPanAndRecenter();
     welcomeModal.classList.add("hidden");
     exitScreen.classList.add("hidden");
     hud.classList.remove("hidden");
@@ -2080,6 +2224,9 @@
         const moving = vx !== 0 || vy !== 0;
 
         if (moving) {
+          if (renderer.isFreeLook || panPointerId !== null) {
+            cancelPanAndRecenter();
+          }
           if (Math.abs(vx) >= Math.abs(vy)) {
             localPlayer.dir = vx < 0 ? "left" : "right";
           } else {
@@ -2158,11 +2305,14 @@
         }
       }
 
-      // 3. Refresh study/break countdown & match countdown once every ~250ms
-      if ((localPlayer.is_studying || localPlayer.on_break || localPlayer.game_id) && nowMs - lastHudTick > 250) {
+      // 3. Refresh study/break countdown, game match pill & recenter button once every ~250ms
+      if (nowMs - lastHudTick > 250) {
         lastHudTick = nowMs;
         if (localPlayer.is_studying || localPlayer.on_break) updateTimerPill();
         if (localPlayer.game_id) updateGameMatchPill();
+        if (recenterCamBtn) {
+          recenterCamBtn.classList.toggle("hidden", !renderer.isPannedAway(localPlayer));
+        }
       }
     }
 

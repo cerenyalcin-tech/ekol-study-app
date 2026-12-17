@@ -495,7 +495,8 @@ def test_canteen_order_pay_eat_and_autostand_flow(
     """Verify full food order -> cashier pay -> table eating -> auto-stand -> normal study."""
     import time
 
-    assert len(MENU_ITEMS) == 17
+    assert len(MENU_ITEMS) == 18
+    assert "Full Karışık Bazlama Tost" in MENU_ITEMS
     monkeypatch.setattr(game_state, "EATING_DURATION_SECONDS", 0.25)
 
     with test_client.websocket_connect("/ws") as ws1:
@@ -504,25 +505,25 @@ def test_canteen_order_pay_eat_and_autostand_flow(
         )
         ws1.receive_json()
 
-        # 1. Order Tost at Food Window
-        ws1.send_json({"type": "order_food", "item": "Tost"})
+        # 1. Order Full Karışık Bazlama Tost at Food Window
+        ws1.send_json({"type": "order_food", "item": "Full Karışık Bazlama Tost"})
         ordered = ws1.receive_json()
         assert ordered["type"] == "player_order_updated"
-        assert ordered["order_item"] == "Tost"
+        assert ordered["order_item"] == "Full Karışık Bazlama Tost"
         assert ordered["order_paid"] is False
 
         # 2. Pay at Cashier
-        ws1.send_json({"type": "pay_food", "item": "Tost"})
+        ws1.send_json({"type": "pay_food", "item": "Full Karışık Bazlama Tost"})
         paid = ws1.receive_json()
         assert paid["type"] == "player_order_updated"
-        assert paid["order_item"] == "Tost"
+        assert paid["order_item"] == "Full Karışık Bazlama Tost"
         assert paid["order_paid"] is True
 
         # 3. Sit with paid food -> enters eating mode (NOT study session)
         ws1.send_json({"type": "sit", "seat_id": "t03_tl", "action_seq": 3})
         eating = ws1.receive_json()
         assert eating["type"] == "player_eating_started"
-        assert eating["order_item"] == "Tost"
+        assert eating["order_item"] == "Full Karışık Bazlama Tost"
         assert ekol_main.manager.players["eat-1"].is_studying is False
         assert ekol_main.manager.players["eat-1"].is_eating is True
 
@@ -543,31 +544,54 @@ def test_canteen_order_pay_eat_and_autostand_flow(
 def test_billiards_turns_foosball_spin_and_winner_announcement(
     test_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
-    """Verify billiards turn rotation, foosball spin, and 10s match winner announcement."""
+    """Verify long-side teams, 5-ball billiards pocketing + AFK fallback, and 7-round foosball."""
     import time
 
-    monkeypatch.setattr(game_state, "GAME_MATCH_DURATION_SECONDS", 0.25)
+    monkeypatch.setattr(game_state, "BILLIARDS_TURN_TIMEOUT_SECONDS", 0.35)
+    monkeypatch.setattr(game_state, "BILLIARDS_FINISH_DELAY_SECONDS", 0.08)
+    monkeypatch.setattr(game_state, "FOOSBALL_ROUND_DURATION_SECONDS", 0.05)
+    monkeypatch.setattr(game_state, "FOOSBALL_GOAL_CELEBRATION_SECONDS", 0.03)
 
-    with test_client.websocket_connect("/ws") as ws1, test_client.websocket_connect("/ws") as ws2:
+    with (
+        test_client.websocket_connect("/ws") as ws1,
+        test_client.websocket_connect("/ws") as ws2,
+        test_client.websocket_connect("/ws") as ws3,
+    ):
         ws1.send_json(
             {"type": "join", "client_id": "gm-1", "nickname": "Ceren", "avatar_type": "female"}
         )
         ws1.receive_json()
         ws2.send_json(
-            {"type": "join", "client_id": "gm-2", "nickname": "Beyza", "avatar_type": "female"}
+            {"type": "join", "client_id": "gm-2", "nickname": "Ali", "avatar_type": "male"}
         )
         ws2.receive_json()
-        ws1.receive_json()  # player_joined
+        ws1.receive_json()
+        ws3.send_json(
+            {"type": "join", "client_id": "gm-3", "nickname": "Beyza", "avatar_type": "female"}
+        )
+        ws3.receive_json()
+        ws1.receive_json()
+        ws2.receive_json()
 
-        # Join Billiards
+        # Join Billiards: slots alternate long edges -> gm-1 (slot 0, Team A), gm-2 (slot 1, Team B), gm-3 (slot 2, Team A)
         ws1.send_json({"type": "play", "game_id": "billiards_1"})
         p1 = ws1.receive_json()
         ws2.receive_json()
+        ws3.receive_json()
         assert p1["match"]["turn_client_id"] == "gm-1"
+        assert len(p1["match"]["remaining_balls"]) == 5
 
         ws2.send_json({"type": "play", "game_id": "billiards_1"})
         ws1.receive_json()
         ws2.receive_json()
+        ws3.receive_json()
+
+        ws3.send_json({"type": "play", "game_id": "billiards_1"})
+        ws1.receive_json()
+        p3 = ws2.receive_json()
+        ws3.receive_json()
+        assert [m["nickname"] for m in p3["match"]["team_a"]] == ["Ceren", "Beyza"]
+        assert [m["nickname"] for m in p3["match"]["team_b"]] == ["Ali"]
 
         # gm-2 shooting out of turn -> rejected
         ws2.send_json({"type": "game_action"})
@@ -575,45 +599,85 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
         assert turn_err["type"] == "error"
         assert turn_err["code"] == "NOT_YOUR_TURN"
 
-        # gm-1 shoots -> billiards_shot FX + turn advances to gm-2
-        ws1.send_json({"type": "game_action"})
-        fx1 = ws1.receive_json()
-        fx2 = ws2.receive_json()
-        assert fx1["type"] == "game_action_fx"
-        assert fx1["kind"] == "billiards_shot"
-        assert fx1["match"]["turn_client_id"] == "gm-2"
-        assert fx2["kind"] == "billiards_shot"
+        # Take 4 manual shots across turns (gm-1 -> gm-2 -> gm-3 -> gm-1)
+        turn_sockets = [ws1, ws2, ws3, ws1]
+        for idx, shooter_ws in enumerate(turn_sockets, start=1):
+            shooter_ws.send_json({"type": "game_action"})
+            fx1 = ws1.receive_json()
+            ws2.receive_json()
+            ws3.receive_json()
+            assert fx1["type"] == "game_action_fx"
+            assert fx1["kind"] == "billiards_shot"
+            assert fx1["ball_id"] == idx
+            assert 0 <= fx1["pocket_index"] <= 5
+            assert len(fx1["match"]["remaining_balls"]) == 5 - idx
 
-        # Wait for 10s (0.25s) match end -> random 2-player team wins
-        time.sleep(0.35)
-        end1 = ws1.receive_json()
-        end2 = ws2.receive_json()
-        assert end1["type"] == "game_match_ended"
-        assert end2["type"] == "game_match_ended"
-        assert "kazandı!" in end1["message"]
-        assert "ve" in end1["message"]
-
-        # Foosball spin test (solo player)
-        ws1.send_json({"type": "leave_game"})
-        ws1.receive_json()
+        # Ball 5: wait > 0.35s for AFK auto-shot fallback (gm-2's turn) + 0.08s finish delay
+        time.sleep(0.55)
+        b5_fx = ws1.receive_json()
         ws2.receive_json()
+        ws3.receive_json()
+        assert b5_fx["type"] == "game_action_fx"
+        assert b5_fx["auto"] is True
+        assert b5_fx["ball_id"] == 5
+        assert b5_fx["match"]["remaining_balls"] == []
+        # Team A took shots 1, 3, 4 (3 balls); Team B took shots 2, 5 (2 balls) -> Team A wins
+        end1 = ws1.receive_json()
+        ws2.receive_json()
+        ws3.receive_json()
+        assert end1["type"] == "game_match_ended"
+        assert end1["winning_team"] == "A"
+        assert end1["score_a"] == 3
+        assert end1["score_b"] == 2
+        assert end1["message"] == "Ceren ve Beyza kazandı!"
+
+        # Leave billiards and test 7-round Foosball (1v1: Team A vs Team B)
+        for ws in (ws1, ws2, ws3):
+            ws.send_json({"type": "leave_game"})
+            ws1.receive_json()
+            ws2.receive_json()
+            ws3.receive_json()
 
         ws1.send_json({"type": "play", "game_id": "foosball_1"})
         ws1.receive_json()
         ws2.receive_json()
+        ws3.receive_json()
 
+        ws2.send_json({"type": "play", "game_id": "foosball_1"})
+        ws1.receive_json()
+        ws2.receive_json()
+        ws3.receive_json()
+
+        # Round 1: Team A (ws1) taps rapidly while Team B stays idle
         ws1.send_json({"type": "game_action"})
         spin1 = ws1.receive_json()
-        spin2 = ws2.receive_json()
+        ws2.receive_json()
+        ws3.receive_json()
         assert spin1["type"] == "game_action_fx"
         assert spin1["kind"] == "foosball_spin"
-        assert spin2["kind"] == "foosball_spin"
+        assert spin1["team"] == "A"
+        assert spin1["match"]["taps_a"] == 1
 
-        time.sleep(0.35)
-        solo_end = ws1.receive_json()
-        ws2.receive_json()
-        assert solo_end["type"] == "game_match_ended"
-        assert solo_end["message"] == "Ceren kazandı!"
+        # Wait for all 7 rounds to complete (~7 * (0.05 + 0.03) = 0.56s)
+        time.sleep(0.75)
+        goals = []
+        match_end = None
+        for _ in range(25):
+            msg = ws1.receive_json()
+            if msg["type"] == "foosball_goal":
+                goals.append(msg)
+            elif msg["type"] == "game_match_ended":
+                match_end = msg
+                break
+
+        assert len(goals) == 7
+        assert goals[0]["round_num"] == 1
+        assert goals[0]["scorer_team"] == "A"
+        assert goals[-1]["round_num"] == 7
+        assert match_end is not None
+        assert match_end["score_a"] + match_end["score_b"] == 7
+        assert "kazandı!" in match_end["message"]
+        assert "-" in match_end["message"]
 
 
 def test_study_break_clamping_and_dual_accessories(test_client: TestClient):

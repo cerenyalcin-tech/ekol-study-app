@@ -42,7 +42,12 @@ BREAK_WARNING_SECONDS = 60  # 1-minute heads-up before break ends
 IDLE_FREE_ROAM_TIMEOUT_SECONDS = 15 * 60  # 15-minute idle kick for free-roaming players
 MAX_CHAT_WORDS = 10
 MAX_CHAT_CHARS = 70
-GAME_MATCH_DURATION_SECONDS = 10.0
+BILLIARDS_TOTAL_BALLS = 5
+BILLIARDS_TURN_TIMEOUT_SECONDS = 4.0
+BILLIARDS_FINISH_DELAY_SECONDS = 1.1
+FOOSBALL_TOTAL_ROUNDS = 7
+FOOSBALL_ROUND_DURATION_SECONDS = 2.7
+FOOSBALL_GOAL_CELEBRATION_SECONDS = 1.1
 EATING_DURATION_SECONDS = 5.0
 NICKNAME_TAKEN_MESSAGE = (
     "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin."
@@ -53,6 +58,7 @@ MENU_ITEMS: tuple[str, ...] = (
     "Poğaça",
     "Börek",
     "Tost",
+    "Full Karışık Bazlama Tost",
     "Köfte",
     "Döner",
     "Adana",
@@ -149,6 +155,7 @@ class GameTableDef:
 
 
 def _build_game_tables() -> dict[str, GameTableDef]:
+    # Slots alternate Team A (top long edge) and Team B (bottom long edge)
     tables: list[GameTableDef] = [
         GameTableDef(
             game_id="billiards_1",
@@ -157,10 +164,10 @@ def _build_game_tables() -> dict[str, GameTableDef]:
             cx=310.0,
             cy=178.0,
             slots=(
-                GameSlotDef(0, 288.0, 132.0, "down", 288.0, 120.0),
-                GameSlotDef(1, 332.0, 224.0, "up", 332.0, 238.0),
-                GameSlotDef(2, 232.0, 178.0, "right", 218.0, 178.0),
-                GameSlotDef(3, 388.0, 178.0, "left", 402.0, 178.0),
+                GameSlotDef(0, 282.0, 132.0, "down", 282.0, 118.0),
+                GameSlotDef(1, 282.0, 224.0, "up", 282.0, 240.0),
+                GameSlotDef(2, 338.0, 132.0, "down", 338.0, 118.0),
+                GameSlotDef(3, 338.0, 224.0, "up", 338.0, 240.0),
             ),
         )
     ]
@@ -175,8 +182,8 @@ def _build_game_tables() -> dict[str, GameTableDef]:
                 cy=cy,
                 slots=(
                     GameSlotDef(0, cx - 18.0, cy - 36.0, "down", cx - 18.0, cy - 48.0),
-                    GameSlotDef(1, cx + 18.0, cy - 36.0, "down", cx + 18.0, cy - 48.0),
-                    GameSlotDef(2, cx - 18.0, cy + 38.0, "up", cx - 18.0, cy + 50.0),
+                    GameSlotDef(1, cx - 18.0, cy + 38.0, "up", cx - 18.0, cy + 50.0),
+                    GameSlotDef(2, cx + 18.0, cy - 36.0, "down", cx + 18.0, cy - 48.0),
                     GameSlotDef(3, cx + 18.0, cy + 38.0, "up", cx + 18.0, cy + 50.0),
                 ),
             )
@@ -187,16 +194,42 @@ def _build_game_tables() -> dict[str, GameTableDef]:
 GAME_TABLES: dict[str, GameTableDef] = _build_game_tables()
 
 
+def get_slot_team(game_table: GameTableDef, slot_index: int | None) -> str:
+    """Assign Team A (top long side) or Team B (bottom long side) from slot geometry."""
+    if slot_index is not None and 0 <= slot_index < len(game_table.slots):
+        return "A" if game_table.slots[slot_index].play_y < game_table.cy else "B"
+    return "A"
+
+
+def _format_team_names(players: list["PlayerState"]) -> str:
+    """Join teammate nicknames cleanly in Turkish."""
+    return " ve ".join(p.nickname for p in players)
+
+
 @dataclass
 class GameMatchState:
-    """Tracks active 10-second match countdown and sequential turns for a game table."""
+    """Tracks interactive billiards turns/pocketing and 7-round foosball state."""
 
     game_id: str
+    kind: str = "billiards"
     active: bool = False
+    phase: str = "idle"
     started_at: datetime | None = None
     ends_at: datetime | None = None
     turn_order: list[str] = field(default_factory=list)
     turn_index: int = 0
+    score_a: int = 0
+    score_b: int = 0
+    total_balls: int = BILLIARDS_TOTAL_BALLS
+    remaining_balls: list[int] = field(default_factory=list)
+    shot_seq: int = 0
+    last_shot: dict[str, Any] | None = None
+    round_num: int = 0
+    total_rounds: int = FOOSBALL_TOTAL_ROUNDS
+    taps_a: int = 0
+    taps_b: int = 0
+    last_goal_team: str | None = None
+    last_goal_round: int = 0
     task: asyncio.Task[Any] | None = None
 
 
@@ -388,7 +421,7 @@ class ConnectionManager:
         self.sockets: dict[str, WebSocket] = {}
         self.dirty_positions: set[str] = set()
         self.game_matches: dict[str, GameMatchState] = {
-            gid: GameMatchState(game_id=gid) for gid in GAME_TABLES
+            gid: GameMatchState(game_id=gid, kind=gt.kind) for gid, gt in GAME_TABLES.items()
         }
         self._eating_tasks: dict[str, asyncio.Task[Any]] = {}
         self.pending_kick_notices: dict[str, dict[str, str]] = {}
@@ -416,26 +449,53 @@ class ConnectionManager:
                 tasks.append(match.task)
                 match.task = None
             match.active = False
+            match.phase = "idle"
             match.started_at = None
             match.ends_at = None
             match.turn_order.clear()
             match.turn_index = 0
+            match.score_a = 0
+            match.score_b = 0
+            match.remaining_balls.clear()
+            match.last_shot = None
+            match.round_num = 0
+            match.taps_a = 0
+            match.taps_b = 0
+            match.last_goal_team = None
+            match.last_goal_round = 0
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
     def get_match_public_dict(self, game_id: str) -> dict[str, Any]:
-        """Serialize current match state (countdown + turn order) for a game table."""
+        """Serialize current match state (teams, score, turns/rounds) for a game table."""
         match = self.game_matches.get(game_id)
-        if match is None:
+        gt = GAME_TABLES.get(game_id)
+        if match is None or gt is None:
             return {
                 "game_id": game_id,
+                "kind": gt.kind if gt else "billiards",
                 "active": False,
+                "phase": "idle",
                 "ends_at": None,
                 "turn_client_id": None,
                 "turn_nickname": None,
                 "participants": [],
+                "team_a": [],
+                "team_b": [],
+                "score_a": 0,
+                "score_b": 0,
+                "total_balls": BILLIARDS_TOTAL_BALLS,
+                "remaining_balls": [],
+                "shot_seq": 0,
+                "last_shot": None,
+                "round_num": 0,
+                "total_rounds": FOOSBALL_TOTAL_ROUNDS,
+                "taps_a": 0,
+                "taps_b": 0,
+                "last_goal_team": None,
+                "last_goal_round": 0,
             }
         # Keep only currently present participants in turn_order
         active_order = [
@@ -454,13 +514,43 @@ class ConnectionManager:
             turn_nickname = turn_player.nickname if turn_player else None
         else:
             match.turn_index = 0
+
+        team_a: list[dict[str, Any]] = []
+        team_b: list[dict[str, Any]] = []
+        for p in self.players.values():
+            if p.game_id != game_id:
+                continue
+            member = {"client_id": p.client_id, "nickname": p.nickname, "slot": p.game_slot}
+            if get_slot_team(gt, p.game_slot) == "A":
+                team_a.append(member)
+            else:
+                team_b.append(member)
+        team_a.sort(key=lambda m: m["slot"] if m["slot"] is not None else 99)
+        team_b.sort(key=lambda m: m["slot"] if m["slot"] is not None else 99)
+
         return {
             "game_id": game_id,
+            "kind": match.kind,
             "active": match.active,
+            "phase": match.phase,
             "ends_at": db.to_utc_iso(match.ends_at),
             "turn_client_id": turn_client_id,
             "turn_nickname": turn_nickname,
             "participants": list(active_order),
+            "team_a": team_a,
+            "team_b": team_b,
+            "score_a": match.score_a,
+            "score_b": match.score_b,
+            "total_balls": match.total_balls,
+            "remaining_balls": list(match.remaining_balls),
+            "shot_seq": match.shot_seq,
+            "last_shot": dict(match.last_shot) if match.last_shot else None,
+            "round_num": match.round_num,
+            "total_rounds": match.total_rounds,
+            "taps_a": match.taps_a,
+            "taps_b": match.taps_b,
+            "last_goal_team": match.last_goal_team,
+            "last_goal_round": match.last_goal_round,
         }
 
     def get_game_matches_snapshot(self) -> dict[str, dict[str, Any]]:
@@ -1353,23 +1443,162 @@ class ConnectionManager:
             await self.broadcast(event)
 
     def _start_game_match_locked(self, game_id: str, now: datetime) -> None:
-        """Start a 10-second match countdown timer for a game table. Caller holds _lock."""
+        """Start an interactive billiards or 7-round foosball match. Caller holds _lock."""
+        gt = GAME_TABLES.get(game_id)
+        if gt is None:
+            return
+        if gt.kind == "billiards":
+            self._start_billiards_match_locked(game_id, now)
+        else:
+            self._start_foosball_match_locked(game_id, now)
+
+    def _cancel_match_task_locked(self, match: GameMatchState) -> None:
+        """Cancel pending match timer task unless it is the currently running task."""
+        if match.task is not None and match.task is not asyncio.current_task():
+            match.task.cancel()
+        match.task = None
+
+    def _start_billiards_match_locked(self, game_id: str, now: datetime) -> None:
+        """Initialize 5-ball turn-based billiards match and 4s AFK shot timer."""
         match = self.game_matches.get(game_id)
         if match is None:
             return
-        if match.task is not None:
-            match.task.cancel()
-            match.task = None
+        self._cancel_match_task_locked(match)
         match.active = True
+        match.phase = "playing"
         match.started_at = now
-        match.ends_at = now + timedelta(seconds=GAME_MATCH_DURATION_SECONDS)
+        match.score_a = 0
+        match.score_b = 0
+        match.total_balls = BILLIARDS_TOTAL_BALLS
+        match.remaining_balls = list(range(1, BILLIARDS_TOTAL_BALLS + 1))
+        match.last_shot = None
+        match.round_num = 0
+        match.taps_a = 0
+        match.taps_b = 0
+        self._schedule_billiards_turn_timer_locked(game_id, now)
+
+    def _schedule_billiards_turn_timer_locked(self, game_id: str, now: datetime) -> None:
+        """Arm the 4-second auto-shot fallback timer for the current billiards turn."""
+        match = self.game_matches.get(game_id)
+        if match is None:
+            return
+        self._cancel_match_task_locked(match)
+        match.ends_at = now + timedelta(seconds=BILLIARDS_TURN_TIMEOUT_SECONDS)
+        expected_seq = match.shot_seq
         match.task = asyncio.create_task(
-            self._finish_game_match_after(game_id, GAME_MATCH_DURATION_SECONDS),
-            name=f"ekol-match-{game_id}",
+            self._billiards_turn_timeout(
+                game_id, expected_seq, BILLIARDS_TURN_TIMEOUT_SECONDS
+            ),
+            name=f"ekol-billiards-turn-{game_id}-{expected_seq}",
         )
 
-    async def _finish_game_match_after(self, game_id: str, delay_seconds: float) -> None:
-        """End a 10-second game match, randomly pick winning team, and broadcast result."""
+    def _execute_billiards_shot_locked(
+        self,
+        game_id: str,
+        shooter: PlayerState,
+        now: datetime,
+        auto: bool = False,
+    ) -> dict[str, Any] | None:
+        """Pocket 1 billiard ball for shooter's team, advance turn, or schedule match end."""
+        match = self.game_matches.get(game_id)
+        gt = GAME_TABLES.get(game_id)
+        if match is None or gt is None or not match.remaining_balls:
+            return None
+
+        ball_id = match.remaining_balls.pop(0)
+        pocket_index = random.randint(0, 5)
+        team = get_slot_team(gt, shooter.game_slot)
+        if team == "A":
+            match.score_a += 1
+        else:
+            match.score_b += 1
+
+        match.shot_seq += 1
+        shot_info = {
+            "shot_seq": match.shot_seq,
+            "ball_id": ball_id,
+            "pocket_index": pocket_index,
+            "shooter_id": shooter.client_id,
+            "shooter_nickname": shooter.nickname,
+            "team": team,
+            "auto": auto,
+            "shot_at": db.to_utc_iso(now),
+        }
+        match.last_shot = shot_info
+
+        self._cancel_match_task_locked(match)
+
+        if not match.remaining_balls:
+            match.phase = "finishing"
+            match.ends_at = now + timedelta(seconds=BILLIARDS_FINISH_DELAY_SECONDS)
+            expected_seq = match.shot_seq
+            match.task = asyncio.create_task(
+                self._finish_billiards_match_after(
+                    game_id, expected_seq, BILLIARDS_FINISH_DELAY_SECONDS
+                ),
+                name=f"ekol-billiards-end-{game_id}-{expected_seq}",
+            )
+        else:
+            if match.turn_order:
+                match.turn_index = (match.turn_index + 1) % len(match.turn_order)
+            self._schedule_billiards_turn_timer_locked(game_id, now)
+
+        return {
+            "type": "game_action_fx",
+            "game_id": game_id,
+            "kind": "billiards_shot",
+            "actor_id": shooter.client_id,
+            "actor_nickname": shooter.nickname,
+            "team": team,
+            "ball_id": ball_id,
+            "pocket_index": pocket_index,
+            "auto": auto,
+            "match": self.get_match_public_dict(game_id),
+            "server_time": db.to_utc_iso(now),
+        }
+
+    async def _billiards_turn_timeout(
+        self, game_id: str, expected_seq: int, delay_seconds: float
+    ) -> None:
+        """Auto-shoot one ball if active billiards player is AFK for 4 seconds."""
+        try:
+            await asyncio.sleep(delay_seconds)
+        except asyncio.CancelledError:
+            return
+
+        payload: dict[str, Any] | None = None
+        now = db.utc_now()
+        async with self._lock:
+            match = self.game_matches.get(game_id)
+            if (
+                match is None
+                or not match.active
+                or match.phase != "playing"
+                or match.shot_seq != expected_seq
+                or not match.remaining_balls
+            ):
+                return
+            active_order = [
+                cid
+                for cid in match.turn_order
+                if (p := self.players.get(cid)) is not None and p.game_id == game_id
+            ]
+            match.turn_order = active_order
+            if not active_order:
+                return
+            match.turn_index %= len(active_order)
+            shooter = self.players.get(active_order[match.turn_index])
+            if shooter is None:
+                return
+            payload = self._execute_billiards_shot_locked(game_id, shooter, now, auto=True)
+
+        if payload is not None:
+            await self.broadcast(payload)
+
+    async def _finish_billiards_match_after(
+        self, game_id: str, expected_seq: int, delay_seconds: float
+    ) -> None:
+        """Conclude 5-ball billiards match after final pocket animation and announce team."""
         try:
             await asyncio.sleep(delay_seconds)
         except asyncio.CancelledError:
@@ -1378,34 +1607,48 @@ class ConnectionManager:
         payload: dict[str, Any] | None = None
         async with self._lock:
             match = self.game_matches.get(game_id)
-            if match is None or not match.active:
+            gt = GAME_TABLES.get(game_id)
+            if match is None or gt is None or not match.active or match.shot_seq != expected_seq:
                 return
             match.active = False
+            match.phase = "idle"
             match.started_at = None
             match.ends_at = None
             match.task = None
 
             participants = [
-                p
-                for p in self.players.values()
-                if p.game_id == game_id
+                p for p in self.players.values() if p.game_id == game_id
             ]
-            gt = GAME_TABLES.get(game_id)
-            label = gt.label if gt else "Oyun"
             if participants:
-                if len(participants) == 1:
-                    chosen = [participants[0]]
-                    winner_text = f"{chosen[0].nickname} kazandı!"
+                team_a = [p for p in participants if get_slot_team(gt, p.game_slot) == "A"]
+                team_b = [p for p in participants if get_slot_team(gt, p.game_slot) == "B"]
+                if team_a and not team_b:
+                    winning_team = "A"
+                    winners = team_a
+                elif team_b and not team_a:
+                    winning_team = "B"
+                    winners = team_b
+                elif match.score_a > match.score_b:
+                    winning_team = "A"
+                    winners = team_a
+                elif match.score_b > match.score_a:
+                    winning_team = "B"
+                    winners = team_b
                 else:
-                    chosen = random.sample(participants, 2)
-                    winner_text = f"{chosen[0].nickname} ve {chosen[1].nickname} kazandı!"
+                    winning_team = random.choice(["A", "B"])
+                    winners = team_a if winning_team == "A" else team_b
+
+                winner_text = f"{_format_team_names(winners)} kazandı!"
                 payload = {
                     "type": "game_match_ended",
                     "game_id": game_id,
-                    "label": label,
+                    "label": gt.label,
+                    "winning_team": winning_team,
+                    "score_a": match.score_a,
+                    "score_b": match.score_b,
                     "winners": [
                         {"client_id": p.client_id, "nickname": p.nickname}
-                        for p in chosen
+                        for p in winners
                     ],
                     "message": winner_text,
                     "match": self.get_match_public_dict(game_id),
@@ -1414,8 +1657,164 @@ class ConnectionManager:
         if payload is not None:
             await self.broadcast(payload)
 
+    def _start_foosball_match_locked(self, game_id: str, now: datetime) -> None:
+        """Initialize 7-round interactive foosball match loop. Caller holds _lock."""
+        match = self.game_matches.get(game_id)
+        if match is None:
+            return
+        if match.task is not None:
+            match.task.cancel()
+            match.task = None
+        match.active = True
+        match.phase = "round"
+        match.started_at = now
+        match.round_num = 1
+        match.total_rounds = FOOSBALL_TOTAL_ROUNDS
+        match.score_a = 0
+        match.score_b = 0
+        match.taps_a = 0
+        match.taps_b = 0
+        match.last_goal_team = None
+        match.last_goal_round = 0
+        match.ends_at = now + timedelta(seconds=FOOSBALL_ROUND_DURATION_SECONDS)
+        match.task = asyncio.create_task(
+            self._run_foosball_match_loop(game_id),
+            name=f"ekol-foosball-{game_id}",
+        )
+
+    async def _run_foosball_match_loop(self, game_id: str) -> None:
+        """Drive 7 rounds of tap-to-spin foosball with 1 goal per round."""
+        try:
+            for round_idx in range(1, FOOSBALL_TOTAL_ROUNDS + 1):
+                await asyncio.sleep(FOOSBALL_ROUND_DURATION_SECONDS)
+
+                goal_payload: dict[str, Any] | None = None
+                now = db.utc_now()
+                async with self._lock:
+                    match = self.game_matches.get(game_id)
+                    gt = GAME_TABLES.get(game_id)
+                    if match is None or gt is None or not match.active:
+                        return
+                    participants = [
+                        p for p in self.players.values() if p.game_id == game_id
+                    ]
+                    if not participants:
+                        return
+
+                    team_a = [p for p in participants if get_slot_team(gt, p.game_slot) == "A"]
+                    team_b = [p for p in participants if get_slot_team(gt, p.game_slot) == "B"]
+                    if team_a and not team_b:
+                        scorer = "A"
+                    elif team_b and not team_a:
+                        scorer = "B"
+                    elif match.taps_a > match.taps_b:
+                        scorer = "A"
+                    elif match.taps_b > match.taps_a:
+                        scorer = "B"
+                    else:
+                        scorer = random.choice(["A", "B"])
+
+                    if scorer == "A":
+                        match.score_a += 1
+                    else:
+                        match.score_b += 1
+
+                    match.phase = "goal"
+                    match.last_goal_team = scorer
+                    match.last_goal_round = round_idx
+                    match.ends_at = now + timedelta(seconds=FOOSBALL_GOAL_CELEBRATION_SECONDS)
+                    goal_payload = {
+                        "type": "foosball_goal",
+                        "game_id": game_id,
+                        "round_num": round_idx,
+                        "total_rounds": FOOSBALL_TOTAL_ROUNDS,
+                        "scorer_team": scorer,
+                        "score_a": match.score_a,
+                        "score_b": match.score_b,
+                        "match": self.get_match_public_dict(game_id),
+                        "server_time": db.to_utc_iso(now),
+                    }
+
+                if goal_payload is not None:
+                    await self.broadcast(goal_payload)
+
+                await asyncio.sleep(FOOSBALL_GOAL_CELEBRATION_SECONDS)
+
+                if round_idx < FOOSBALL_TOTAL_ROUNDS:
+                    next_payload: dict[str, Any] | None = None
+                    next_now = db.utc_now()
+                    async with self._lock:
+                        match = self.game_matches.get(game_id)
+                        if match is None or not match.active:
+                            return
+                        if not any(p.game_id == game_id for p in self.players.values()):
+                            return
+                        match.round_num = round_idx + 1
+                        match.phase = "round"
+                        match.taps_a = 0
+                        match.taps_b = 0
+                        match.ends_at = next_now + timedelta(
+                            seconds=FOOSBALL_ROUND_DURATION_SECONDS
+                        )
+                        next_payload = {
+                            "type": "foosball_round_started",
+                            "game_id": game_id,
+                            "round_num": match.round_num,
+                            "total_rounds": FOOSBALL_TOTAL_ROUNDS,
+                            "match": self.get_match_public_dict(game_id),
+                            "server_time": db.to_utc_iso(next_now),
+                        }
+                    if next_payload is not None:
+                        await self.broadcast(next_payload)
+
+            end_payload: dict[str, Any] | None = None
+            async with self._lock:
+                match = self.game_matches.get(game_id)
+                gt = GAME_TABLES.get(game_id)
+                if match is None or gt is None or not match.active:
+                    return
+                match.active = False
+                match.phase = "idle"
+                match.started_at = None
+                match.ends_at = None
+                match.task = None
+
+                participants = [
+                    p for p in self.players.values() if p.game_id == game_id
+                ]
+                if participants:
+                    team_a = [p for p in participants if get_slot_team(gt, p.game_slot) == "A"]
+                    team_b = [p for p in participants if get_slot_team(gt, p.game_slot) == "B"]
+                    winning_team = "A" if match.score_a >= match.score_b else "B"
+                    winners = team_a if winning_team == "A" else team_b
+                    if not winners:
+                        winning_team = "B" if team_b else "A"
+                        winners = team_b if team_b else team_a
+                    win_s = max(match.score_a, match.score_b)
+                    lose_s = min(match.score_a, match.score_b)
+                    winner_text = f"{_format_team_names(winners)} {win_s}-{lose_s} kazandı!"
+                    end_payload = {
+                        "type": "game_match_ended",
+                        "game_id": game_id,
+                        "label": gt.label,
+                        "winning_team": winning_team,
+                        "score_a": match.score_a,
+                        "score_b": match.score_b,
+                        "winners": [
+                            {"client_id": p.client_id, "nickname": p.nickname}
+                            for p in winners
+                        ],
+                        "message": winner_text,
+                        "match": self.get_match_public_dict(game_id),
+                    }
+
+            if end_payload is not None:
+                await self.broadcast(end_payload)
+        except asyncio.CancelledError:
+            return
+
     def _remove_player_from_match_locked(self, client_id: str, game_id: str) -> None:
-        """Remove a player from game match turn_order and cancel timer if table empties."""
+        """Remove a player from game match turn_order and reset/cancel timer if needed."""
         match = self.game_matches.get(game_id)
         if match is None:
             return
@@ -1426,14 +1825,26 @@ class ConnectionManager:
                 match.turn_index = max(0, match.turn_index - 1)
         if match.turn_order:
             match.turn_index %= len(match.turn_order)
+            if match.kind == "billiards" and match.active and match.phase == "playing":
+                self._schedule_billiards_turn_timer_locked(game_id, db.utc_now())
         else:
             match.turn_index = 0
             if match.task is not None:
                 match.task.cancel()
                 match.task = None
             match.active = False
+            match.phase = "idle"
             match.started_at = None
             match.ends_at = None
+            match.score_a = 0
+            match.score_b = 0
+            match.remaining_balls.clear()
+            match.last_shot = None
+            match.round_num = 0
+            match.taps_a = 0
+            match.taps_b = 0
+            match.last_goal_team = None
+            match.last_goal_round = 0
 
     async def handle_play(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]
@@ -1626,6 +2037,10 @@ class ConnectionManager:
                 match.turn_order.append(client_id)
 
             if gt.kind == "billiards":
+                if not match.active:
+                    self._start_billiards_match_locked(game_id, now)
+                if match.phase != "playing" or not match.remaining_balls:
+                    return
                 snapshot_before = self.get_match_public_dict(game_id)
                 turn_id = snapshot_before["turn_client_id"]
                 if turn_id is not None and turn_id != client_id:
@@ -1639,26 +2054,30 @@ class ConnectionManager:
                         },
                     )
                     return
-                if not match.active:
-                    self._start_game_match_locked(game_id, now)
-                if match.turn_order:
-                    match.turn_index = (match.turn_index + 1) % len(match.turn_order)
-                kind = "billiards_shot"
+                payload = self._execute_billiards_shot_locked(
+                    game_id, player, now, auto=False
+                )
             else:
                 if not match.active:
-                    self._start_game_match_locked(game_id, now)
-                kind = "foosball_spin"
-
-            match_snapshot = self.get_match_public_dict(game_id)
-            payload = {
-                "type": "game_action_fx",
-                "game_id": game_id,
-                "kind": kind,
-                "actor_id": client_id,
-                "actor_nickname": player.nickname,
-                "match": match_snapshot,
-                "server_time": db.to_utc_iso(now),
-            }
+                    self._start_foosball_match_locked(game_id, now)
+                if match.phase != "round":
+                    return
+                team = get_slot_team(gt, player.game_slot)
+                if team == "A":
+                    match.taps_a += 1
+                else:
+                    match.taps_b += 1
+                match_snapshot = self.get_match_public_dict(game_id)
+                payload = {
+                    "type": "game_action_fx",
+                    "game_id": game_id,
+                    "kind": "foosball_spin",
+                    "team": team,
+                    "actor_id": client_id,
+                    "actor_nickname": player.nickname,
+                    "match": match_snapshot,
+                    "server_time": db.to_utc_iso(now),
+                }
 
         if payload is not None:
             await self.broadcast(payload)

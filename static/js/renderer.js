@@ -15,9 +15,14 @@
       this.dustMotes = this._initDustMotes();
       this.speechBubbles = new Map();
       this.gameFx = new Map();
+      this.billiardsShots = new Map();
+      this.foosballFx = new Map();
 
       this.camX = MapData.SPAWN.x;
       this.camY = MapData.SPAWN.y;
+      this.isFreeLook = false;
+      this.cameraOffsetX = 0;
+      this.cameraOffsetY = 0;
       this.zoom = 1.8;
       this.viewW = window.innerWidth;
       this.viewH = window.innerHeight;
@@ -25,6 +30,53 @@
       this._steamAccum = 0;
 
       this.resize();
+    }
+
+    clampCameraCenter(x, y) {
+      const worldViewW = this.viewW / this.zoom;
+      const worldViewH = this.viewH / this.zoom;
+      const clampedX =
+        worldViewW >= MapData.MAP_WIDTH
+          ? MapData.MAP_WIDTH / 2
+          : Math.max(worldViewW / 2, Math.min(MapData.MAP_WIDTH - worldViewW / 2, x));
+      const clampedY =
+        worldViewH >= MapData.MAP_HEIGHT
+          ? MapData.MAP_HEIGHT / 2
+          : Math.max(worldViewH / 2, Math.min(MapData.MAP_HEIGHT - worldViewH / 2, y));
+      return { x: clampedX, y: clampedY };
+    }
+
+    panByScreenDelta(dxScreen, dyScreen, anchorPlayer) {
+      if (!this.isFreeLook) {
+        const snapped = this.clampCameraCenter(this.camX, this.camY);
+        this.camX = snapped.x;
+        this.camY = snapped.y;
+        this.isFreeLook = true;
+      }
+      const next = this.clampCameraCenter(
+        this.camX - dxScreen / this.zoom,
+        this.camY - dyScreen / this.zoom
+      );
+      this.camX = next.x;
+      this.camY = next.y;
+      if (anchorPlayer) {
+        this.cameraOffsetX = this.camX - anchorPlayer.x;
+        this.cameraOffsetY = this.camY - anchorPlayer.y;
+      }
+    }
+
+    recenterCamera() {
+      this.isFreeLook = false;
+      this.cameraOffsetX = 0;
+      this.cameraOffsetY = 0;
+    }
+
+    isPannedAway(localPlayer) {
+      if (!this.isFreeLook || !localPlayer) return false;
+      const target = this.clampCameraCenter(localPlayer.x, localPlayer.y);
+      const dx = this.camX - target.x;
+      const dy = this.camY - target.y;
+      return dx * dx + dy * dy > 24 * 24;
     }
 
     resize() {
@@ -251,6 +303,51 @@
       });
     }
 
+    triggerBilliardsShot(gameId, shotInfo) {
+      if (!gameId || !shotInfo) return;
+      this.billiardsShots.set(gameId, {
+        ball_id: shotInfo.ball_id,
+        pocket_index: shotInfo.pocket_index ?? 0,
+        team: shotInfo.team || "A",
+        startedAtMs: performance.now(),
+        durationMs: 1100,
+      });
+    }
+
+    triggerFoosballSpin(gameId, team) {
+      if (!gameId) return;
+      const now = performance.now();
+      const cur = this.foosballFx.get(gameId) || {
+        teamAUntilMs: 0,
+        teamBUntilMs: 0,
+        goalStartedAtMs: 0,
+        goalUntilMs: 0,
+        goalScorer: "A",
+      };
+      if (team === "B") {
+        cur.teamBUntilMs = now + 550;
+      } else {
+        cur.teamAUntilMs = now + 550;
+      }
+      this.foosballFx.set(gameId, cur);
+    }
+
+    triggerFoosballGoal(gameId, scorerTeam) {
+      if (!gameId) return;
+      const now = performance.now();
+      const cur = this.foosballFx.get(gameId) || {
+        teamAUntilMs: 0,
+        teamBUntilMs: 0,
+        goalStartedAtMs: 0,
+        goalUntilMs: 0,
+        goalScorer: "A",
+      };
+      cur.goalStartedAtMs = now;
+      cur.goalUntilMs = now + 1150;
+      cur.goalScorer = scorerTeam || "A";
+      this.foosballFx.set(gameId, cur);
+    }
+
     _spawnSteamParticle(x, y) {
       this.steamParticles.push({
         x: x + (Math.random() - 0.5) * 4,
@@ -263,11 +360,20 @@
     }
 
     update(dt, localPlayer, remotePlayers) {
-      // Smooth camera follow
-      if (localPlayer) {
+      // Smooth camera follow unless user is panning in Free-Look mode
+      if (this.isFreeLook) {
+        const clamped = this.clampCameraCenter(this.camX, this.camY);
+        this.camX = clamped.x;
+        this.camY = clamped.y;
+        if (localPlayer) {
+          this.cameraOffsetX = this.camX - localPlayer.x;
+          this.cameraOffsetY = this.camY - localPlayer.y;
+        }
+      } else if (localPlayer) {
+        const target = this.clampCameraCenter(localPlayer.x, localPlayer.y);
         const lerp = Math.min(1, dt * 8.5);
-        this.camX += (localPlayer.x - this.camX) * lerp;
-        this.camY += (localPlayer.y - this.camY) * lerp;
+        this.camX += (target.x - this.camX) * lerp;
+        this.camY += (target.y - this.camY) * lerp;
       }
 
       // Update floating sunlit dust motes
@@ -445,7 +551,18 @@
         const match = gameMatches ? gameMatches.get(gt.game_id) : null;
         const fx = this.gameFx.get(gt.game_id);
         const fxBoost = fx && nowPerf < fx.startedAtMs + fx.durationMs ? fx : null;
-        const isLive = Boolean((match && match.active) || fxBoost);
+        const shotAnim = this.billiardsShots.get(gt.game_id);
+        const hasShotAnim = Boolean(
+          shotAnim && nowPerf < shotAnim.startedAtMs + shotAnim.durationMs
+        );
+        const foosFx = this.foosballFx.get(gt.game_id);
+        const hasFoosAnim = Boolean(
+          foosFx &&
+            (nowPerf < foosFx.teamAUntilMs ||
+              nowPerf < foosFx.teamBUntilMs ||
+              nowPerf < foosFx.goalUntilMs)
+        );
+        const isLive = Boolean((match && match.active) || fxBoost || hasShotAnim || hasFoosAnim);
         drawList.push({
           sortY: gt.cy + (gt.kind === "billiards" ? 26 : 18),
           draw: () => {
@@ -454,16 +571,16 @@
             ctx.drawImage(sprite, tx, ty);
             if (isLive) {
               if (gt.kind === "foosball") {
-                this._drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, Boolean(fxBoost));
+                this._drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, match, foosFx, nowPerf);
               } else {
                 this._drawAnimatedBilliardsOverlay(
                   ctx,
                   tx,
                   ty,
                   timeSec,
-                  Boolean(fxBoost),
                   match,
-                  serverNowMs || Date.now()
+                  hasShotAnim ? shotAnim : null,
+                  nowPerf
                 );
               }
             }
@@ -589,8 +706,8 @@
       ctx.restore();
     }
 
-    _drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, boosted) {
-      // Repaint green pitch & animate spinning rods/players + bouncing white ball
+    _drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, match, foosFx, nowPerf) {
+      // Repaint green pitch & animate spinning rods/players + zipping ball & goal shot
       ctx.fillStyle = "#247d48";
       ctx.fillRect(tx + 11, ty + 11, 62, 24);
       ctx.fillStyle = "#2c9457";
@@ -603,13 +720,18 @@
       ctx.fillRect(tx + 10, ty + 18, 3, 10);
       ctx.fillRect(tx + 71, ty + 18, 3, 10);
 
-      const speed = boosted ? 18 : 9;
+      const boostA = Boolean(foosFx && nowPerf < foosFx.teamAUntilMs);
+      const boostB = Boolean(foosFx && nowPerf < foosFx.teamBUntilMs);
+      const inGoal = Boolean(
+        (match && match.phase === "goal") || (foosFx && nowPerf < foosFx.goalUntilMs)
+      );
       const rodXs = [21, 34, 50, 63];
       for (let r = 0; r < rodXs.length; r++) {
         const rx = tx + rodXs[r];
         const isRed = r % 2 === 0;
+        const speed = isRed ? (boostA ? 24 : 9) : boostB ? 24 : 9;
         const slide = Math.round(Math.sin(timeSec * speed + r * 1.3) * 2);
-        const spinPhase = Math.floor(timeSec * speed * 1.5 + r) % 2;
+        const spinPhase = Math.floor(timeSec * speed * 1.6 + r) % 2;
 
         ctx.fillStyle = "#cfd7e0";
         ctx.fillRect(rx, ty + 2, 2, 42);
@@ -630,18 +752,54 @@
         }
       }
 
-      // Bouncing white pixel ball across pitch
-      const ballSpeed = boosted ? 7.5 : 4.2;
-      const bx = tx + 16 + Math.round(((Math.sin(timeSec * ballSpeed) + 1) * 0.5) * 50);
-      const by = ty + 15 + Math.round(((Math.cos(timeSec * ballSpeed * 1.37) + 1) * 0.5) * 14);
-      ctx.fillStyle = "#133a22";
-      ctx.fillRect(bx, by + 1, 3, 3);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(bx, by, 3, 3);
+      if (inGoal) {
+        const scorer = (match && match.last_goal_team) || (foosFx && foosFx.goalScorer) || "A";
+        const gStart = foosFx && foosFx.goalStartedAtMs ? foosFx.goalStartedAtMs : nowPerf - 300;
+        const gu = Math.max(0, Math.min(1, (nowPerf - gStart) / 380));
+        const targetBx = scorer === "A" ? tx + 70 : tx + 11;
+        const bx = Math.round(tx + 41 + (targetBx - (tx + 41)) * gu);
+        const by = Math.round(ty + 22);
+        ctx.fillStyle = "#133a22";
+        ctx.fillRect(bx, by + 1, 3, 3);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx, by, 3, 3);
+
+        // Flashing GOL! plaque above table
+        if (Math.floor(nowPerf / 140) % 2 === 0) {
+          ctx.save();
+          ctx.fillStyle = "rgba(22, 16, 10, 0.92)";
+          ctx.fillRect(tx + 24, ty + 14, 36, 16);
+          ctx.strokeStyle = "#ffd15c";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(tx + 24.5, ty + 14.5, 35, 15);
+          ctx.font = 'bold 9px "Courier New", monospace';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#ffe885";
+          ctx.fillText("GOL!", tx + 42, ty + 22.5);
+          ctx.restore();
+        }
+      } else {
+        const ballSpeed = boostA || boostB ? 11.2 : 5.4;
+        const tapDiff = match ? Math.max(-8, Math.min(8, (match.taps_a || 0) - (match.taps_b || 0))) : 0;
+        const centerOffset = tapDiff * 1.4;
+        const bx =
+          tx +
+          16 +
+          Math.max(
+            0,
+            Math.min(50, Math.round(((Math.sin(timeSec * ballSpeed) + 1) * 0.5) * 50 + centerOffset))
+          );
+        const by = ty + 15 + Math.round(((Math.cos(timeSec * ballSpeed * 1.37) + 1) * 0.5) * 14);
+        ctx.fillStyle = "#133a22";
+        ctx.fillRect(bx, by + 1, 3, 3);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx, by, 3, 3);
+      }
     }
 
-    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, boosted, match, serverNowMs) {
-      // Repaint green felt & animate rolling balls + final 3s pocketing finale
+    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, match, shotAnim, nowPerf) {
+      // Repaint green felt & animate 5 remaining balls + single-ball pocket shot
       ctx.fillStyle = "#1d6e43";
       ctx.fillRect(tx + 12, ty + 10, 104, 38);
       ctx.fillStyle = "#258753";
@@ -660,82 +818,126 @@
         ctx.fillRect(tx + pxX + 1, ty + pxY + 1, 4, 4);
       }
 
-      let remSec = 10;
-      if (match && match.active && match.ends_at) {
-        const endsMs = Date.parse(match.ends_at);
-        if (!Number.isNaN(endsMs)) {
-          remSec = Math.max(0, (endsMs - serverNowMs) / 1000);
-        }
-      }
-      const inFinale = Boolean(match && match.active && remSec <= 3.0);
-      const finaleProgress = inFinale ? Math.max(0, Math.min(1, (3.0 - remSec) / 3.0)) : 0;
-
-      const speed = boosted && !inFinale ? 5.2 : 2.1;
-      const balls = [
-        { col: "#f9f8f4", fx: 1.7, fy: 2.3, px: 0.4, py: 1.2, pocket: 5, winStart: 0.68, winEnd: 0.96 },
-        { col: "#e8c038", fx: 2.1, fy: 1.6, px: 1.5, py: 0.3, pocket: 0, winStart: 0.00, winEnd: 0.34 },
-        { col: "#d63b34", fx: 1.4, fy: 2.5, px: 2.7, py: 2.1, pocket: 2, winStart: 0.11, winEnd: 0.45 },
-        { col: "#2d6ad6", fx: 2.4, fy: 1.9, px: 3.4, py: 0.9, pocket: 4, winStart: 0.23, winEnd: 0.57 },
-        { col: "#6d42a8", fx: 1.9, fy: 2.2, px: 4.1, py: 3.0, pocket: 1, winStart: 0.35, winEnd: 0.69 },
-        { col: "#1e1f24", fx: 1.6, fy: 1.4, px: 5.0, py: 1.8, pocket: 3, winStart: 0.47, winEnd: 0.81 },
-        { col: "#e87835", fx: 2.3, fy: 2.7, px: 0.9, py: 4.2, pocket: 2, winStart: 0.58, winEnd: 0.90 },
+      const objectBalls = [
+        { id: 1, col: "#e8c038", x: 74, y: 27, phase: 0.4 },
+        { id: 2, col: "#d63b34", x: 83, y: 20, phase: 1.5 },
+        { id: 3, col: "#2d6ad6", x: 83, y: 34, phase: 2.7 },
+        { id: 4, col: "#1e1f24", x: 93, y: 23, phase: 3.6 },
+        { id: 5, col: "#e87835", x: 93, y: 31, phase: 4.8 },
       ];
+      const remainingSet =
+        match && match.active && Array.isArray(match.remaining_balls)
+          ? new Set(match.remaining_balls)
+          : new Set([1, 2, 3, 4, 5]);
 
-      const freezeTime = inFinale ? Math.max(0, timeSec - (3.0 - remSec)) : timeSec;
+      const u = shotAnim
+        ? Math.max(0, Math.min(1, (nowPerf - shotAnim.startedAtMs) / shotAnim.durationMs))
+        : 0;
+      const targetBall =
+        shotAnim && objectBalls.find((b) => b.id === shotAnim.ball_id)
+          ? objectBalls.find((b) => b.id === shotAnim.ball_id)
+          : objectBalls[0];
 
-      for (const b of balls) {
-        if (inFinale && finaleProgress >= b.winEnd) {
-          // Briefly show a subtle pocket drop glint right after sinking
-          if (finaleProgress < b.winEnd + 0.08) {
-            const pk = pockets[b.pocket];
-            ctx.fillStyle = "rgba(255, 240, 170, 0.75)";
+      // Draw white cue ball (shoots toward target ball at start of shotAnim)
+      let cueX = tx + 32;
+      let cueY = ty + 27;
+      if (shotAnim) {
+        if (u < 0.22) {
+          const cu = u / 0.22;
+          cueX = tx + 32 + (targetBall.x - 36) * cu;
+          cueY = ty + 27 + (targetBall.y - 27) * cu;
+        } else {
+          const settle = Math.max(0, 1 - (u - 0.22) / 0.78);
+          cueX = tx + targetBall.x - 6 - settle * 12;
+          cueY = ty + targetBall.y + Math.sin(u * 16) * settle * 4;
+        }
+      } else {
+        cueY += Math.sin(timeSec * 2.2) * 1.2;
+      }
+      ctx.fillStyle = "#1c3324";
+      ctx.fillRect(Math.round(cueX), Math.round(cueY) + 1, 4, 4);
+      ctx.fillStyle = "#f9f8f4";
+      ctx.fillRect(Math.round(cueX), Math.round(cueY), 4, 4);
+
+      // Brief impact spark when cue ball hits target ball
+      if (shotAnim && u >= 0.18 && u <= 0.34) {
+        ctx.fillStyle = "rgba(255, 236, 150, 0.85)";
+        ctx.fillRect(Math.round(tx + targetBall.x - 2), Math.round(ty + targetBall.y - 2), 6, 6);
+      }
+
+      // Render resting remaining balls
+      for (const b of objectBalls) {
+        if (shotAnim && b.id === shotAnim.ball_id) {
+          // Animate this 1 specific ball rolling smoothly into its pocket
+          if (u >= 0.94) {
+            const pk = pockets[shotAnim.pocket_index] || pockets[0];
+            ctx.fillStyle = "rgba(255, 240, 170, 0.8)";
             ctx.fillRect(tx + pk[0] + 1, ty + pk[1] + 1, 4, 4);
+            continue;
+          }
+          let bx = tx + b.x;
+          let by = ty + b.y;
+          let size = 4;
+          if (u > 0.2) {
+            const pu = Math.max(0, Math.min(1, (u - 0.2) / 0.74));
+            const ease = 1 - Math.pow(1 - pu, 2);
+            const pk = pockets[shotAnim.pocket_index] || pockets[0];
+            const targetX = tx + pk[0] + 1;
+            const targetY = ty + pk[1] + 1;
+            bx = bx + (targetX - bx) * ease;
+            by = by + (targetY - by) * ease;
+            if (pu > 0.75) size = 2;
+            else if (pu > 0.5) size = 3;
+          }
+          const rx = Math.round(bx);
+          const ry = Math.round(by);
+          ctx.fillStyle = "#164f30";
+          ctx.fillRect(rx, ry + 1, size, size);
+          ctx.fillStyle = b.col;
+          ctx.fillRect(rx, ry, size, size);
+          if (size >= 3) {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(rx + 1, ry, 1, 1);
           }
           continue;
         }
 
-        const tRoll = inFinale && finaleProgress >= b.winStart ? freezeTime + b.winStart * 3.0 : timeSec;
-        const nx = (Math.sin(tRoll * speed * b.fx + b.px) + 1) * 0.5;
-        const ny = (Math.cos(tRoll * speed * b.fy + b.py) + 1) * 0.5;
-        let bx = tx + 18 + nx * 88;
-        let by = ty + 14 + ny * 26;
-        let size = 4;
+        if (!remainingSet.has(b.id)) continue;
 
-        if (inFinale && finaleProgress >= b.winStart) {
-          const u = Math.max(0, Math.min(1, (finaleProgress - b.winStart) / (b.winEnd - b.winStart)));
-          const ease = u * u;
-          const pk = pockets[b.pocket];
-          const targetX = tx + pk[0] + 1.5;
-          const targetY = ty + pk[1] + 1.5;
-          bx = bx + (targetX - bx) * ease;
-          by = by + (targetY - by) * ease;
-          if (u > 0.72) size = 2;
-          else if (u > 0.45) size = 3;
+        let jostleX = 0;
+        let jostleY = 0;
+        if (shotAnim && u >= 0.2 && u <= 0.65) {
+          const decay = 1 - (u - 0.2) / 0.45;
+          jostleX = Math.sin(u * 26 + b.phase) * 3.5 * decay;
+          jostleY = Math.cos(u * 22 + b.phase) * 2.5 * decay;
         }
-
-        const rx = Math.round(bx);
-        const ry = Math.round(by);
+        const rx = Math.round(tx + b.x + jostleX);
+        const ry = Math.round(ty + b.y + jostleY);
         ctx.fillStyle = "#164f30";
-        ctx.fillRect(rx, ry + 1, size, size);
+        ctx.fillRect(rx, ry + 1, 4, 4);
         ctx.fillStyle = b.col;
-        ctx.fillRect(rx, ry, size, size);
-        if (size >= 3) {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(rx + 1, ry, 1, 1);
-        }
+        ctx.fillRect(rx, ry, 4, 4);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(rx + 1, ry, 1, 1);
       }
     }
 
     _drawGameTableBadge(ctx, gt, count, match, serverNowMs) {
       let text = count >= 4 ? `${gt.label} • Dolu (4/4)` : `${gt.label} • ${count}/4`;
       let remSec = 0;
-      if (match && match.active && match.ends_at && count > 0) {
-        const endsMs = Date.parse(match.ends_at);
-        if (!Number.isNaN(endsMs)) {
-          remSec = Math.max(0, Math.ceil((endsMs - serverNowMs) / 1000));
-          if (remSec > 0) {
-            text += ` • ${remSec}sn`;
+      if (match && match.active && count > 0) {
+        if (match.ends_at) {
+          const endsMs = Date.parse(match.ends_at);
+          if (!Number.isNaN(endsMs)) {
+            remSec = Math.max(0, Math.ceil((endsMs - serverNowMs) / 1000));
           }
+        }
+        if (gt.kind === "billiards") {
+          text = `Bilardo • ${count}/4 • A:${match.score_a ?? 0} B:${match.score_b ?? 0}`;
+        } else if (match.phase === "goal") {
+          text = `Langırt • GOL! • ${match.score_a ?? 0}-${match.score_b ?? 0}`;
+        } else {
+          text = `Langırt • Tur ${match.round_num || 1}/${match.total_rounds || 7} • ${match.score_a ?? 0}-${match.score_b ?? 0}`;
         }
       }
       ctx.save();
@@ -749,17 +951,31 @@
       const bx = Math.round(gt.cx - boxW / 2);
       const by = Math.round(gt.cy + (gt.kind === "billiards" ? 50 : 42));
 
-      ctx.fillStyle = count >= 4 ? "rgba(72, 24, 24, 0.88)" : "rgba(21, 34, 30, 0.86)";
+      ctx.fillStyle =
+        match && match.phase === "goal"
+          ? "rgba(68, 46, 12, 0.94)"
+          : count >= 4
+          ? "rgba(72, 24, 24, 0.88)"
+          : "rgba(21, 34, 30, 0.86)";
       ctx.fillRect(bx, by, boxW, boxH);
-      ctx.strokeStyle = count >= 4 ? "#e06c64" : count > 0 ? "#4ce0a8" : "rgba(255, 255, 255, 0.3)";
+      ctx.strokeStyle =
+        match && match.phase === "goal"
+          ? "#ffd15c"
+          : count >= 4
+          ? "#e06c64"
+          : count > 0
+          ? "#4ce0a8"
+          : "rgba(255, 255, 255, 0.3)";
       ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
 
-      ctx.fillStyle = count >= 4 ? "#ffd6d3" : "#dffcf0";
+      ctx.fillStyle =
+        match && match.phase === "goal" ? "#fff2ad" : count >= 4 ? "#ffd6d3" : "#dffcf0";
       ctx.fillText(text, gt.cx, by + boxH / 2 + 0.5);
 
       if (gt.kind === "billiards" && count > 0 && match && match.turn_nickname) {
-        const turnText = `Sıra: ${match.turn_nickname}`;
+        const turnText =
+          remSec > 0 ? `Sıra: ${match.turn_nickname} (${remSec}s)` : `Sıra: ${match.turn_nickname}`;
         const tw = ctx.measureText(turnText).width;
         const tbw = Math.ceil(tw + 10);
         const tbx = Math.round(gt.cx - tbw / 2);
