@@ -13,8 +13,30 @@
     NICKNAME: "ekol_nickname",
     AVATAR: "ekol_avatar_type",
     ACCESSORY: "ekol_accessory",
+    HAS_RIBBON: "ekol_has_ribbon",
+    HAS_TIE: "ekol_has_tie",
     IOS_TIP_DISMISSED: "ekol_ios_tip_dismissed",
   };
+
+  function readSavedAccessories() {
+    const rawR = localStorage.getItem(STORAGE_KEYS.HAS_RIBBON);
+    const rawT = localStorage.getItem(STORAGE_KEYS.HAS_TIE);
+    if (rawR !== null || rawT !== null) {
+      return { hasRibbon: rawR === "1", hasTie: rawT === "1" };
+    }
+    const legacy = localStorage.getItem(STORAGE_KEYS.ACCESSORY) || "none";
+    return {
+      hasRibbon: legacy.includes("ribbon"),
+      hasTie: legacy.includes("tie"),
+    };
+  }
+
+  function formatStudyWheelSummary(hours, minutes) {
+    if (hours > 0) {
+      return `${hours} saat ${String(minutes).padStart(2, "0")} dk`;
+    }
+    return `${minutes} dk`;
+  }
 
   function generateUUID() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -60,6 +82,7 @@
   const gameActionBtn = document.getElementById("game-action-btn");
   const primaryActionBtn = document.getElementById("primary-action-btn");
   const toastEl = document.getElementById("toast");
+  const graceBannerEl = document.getElementById("grace-banner");
   const winnerBannerEl = document.getElementById("winner-banner");
   const iosTipBanner = document.getElementById("ios-tip-banner");
   const iosTipClose = document.getElementById("ios-tip-close");
@@ -99,7 +122,21 @@
   const cashierPayBtn = document.getElementById("cashier-pay-btn");
   const cashierCloseBtn = document.getElementById("cashier-close-btn");
 
+  const studyPickerModal = document.getElementById("study-picker-modal");
+  const studyHourWheelEl = document.getElementById("study-hour-wheel");
+  const studyMinWheelEl = document.getElementById("study-min-wheel");
+  const studyPickerSummary = document.getElementById("study-picker-summary");
+  const studyPickerCancelBtn = document.getElementById("study-picker-cancel-btn");
+  const studyPickerStartBtn = document.getElementById("study-picker-start-btn");
+
+  const breakPickerModal = document.getElementById("break-picker-modal");
+  const breakMinWheelEl = document.getElementById("break-min-wheel");
+  const breakPickerSummary = document.getElementById("break-picker-summary");
+  const breakPickerCancelBtn = document.getElementById("break-picker-cancel-btn");
+  const breakPickerStartBtn = document.getElementById("break-picker-start-btn");
+
   const exitScreen = document.getElementById("exit-screen");
+  const exitTitle = document.getElementById("exit-title");
   const exitSummary = document.getElementById("exit-summary");
   const rejoinBtn = document.getElementById("rejoin-btn");
 
@@ -111,7 +148,9 @@
   }
   let savedNickname = localStorage.getItem(STORAGE_KEYS.NICKNAME) || "";
   let savedAvatar = localStorage.getItem(STORAGE_KEYS.AVATAR) || "female";
-  let savedAccessory = localStorage.getItem(STORAGE_KEYS.ACCESSORY) || "none";
+  const initialAcc = readSavedAccessories();
+  let savedHasRibbon = initialAcc.hasRibbon;
+  let savedHasTie = initialAcc.hasTie;
 
   let inRoom = false;
   let hasInitializedLocalPos = false;
@@ -121,6 +160,7 @@
   let lastSessionDuration = 0;
   const ACTION_COOLDOWN_MS = 400;
   let nearestSeat = null;
+  let pendingStudySeat = null;
   let nearestGameTable = null;
   let nearFoodWindow = false;
   let nearCashier = false;
@@ -134,6 +174,7 @@
   let toastTimer = null;
   let winnerTimer = null;
   let swReg = null;
+  let graceNotifiedForEndIso = null;
 
   const remotePlayers = new Map();
   const gameMatches = new Map();
@@ -141,7 +182,9 @@
     client_id: clientId,
     nickname: savedNickname || "Öğrenci",
     avatar_type: savedAvatar,
-    accessory: savedAccessory,
+    accessory: Sprites.normalizeAccessoryKey(savedHasRibbon, savedHasTie),
+    has_ribbon: savedHasRibbon,
+    has_tie: savedHasTie,
     x: MapData.SPAWN.x,
     y: MapData.SPAWN.y,
     dir: MapData.SPAWN.dir,
@@ -149,6 +192,11 @@
     is_studying: false,
     seat_id: null,
     study_started_at: null,
+    study_ends_at: null,
+    in_study_grace: false,
+    grace_ends_at: null,
+    on_break: false,
+    break_ends_at: null,
     total_study_seconds: 0,
     order_item: null,
     order_paid: false,
@@ -254,6 +302,33 @@
     }
   }
 
+  async function triggerSwNotice(messageType, fallbackTitle, fallbackBody, tag) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const reg =
+      swReg ||
+      (navigator.serviceWorker && (await navigator.serviceWorker.getRegistration().catch(() => null)));
+    if (reg && reg.active) {
+      reg.active.postMessage({ type: messageType });
+    } else if (reg && typeof reg.showNotification === "function") {
+      reg.showNotification(fallbackTitle, {
+        body: fallbackBody,
+        tag,
+        renotify: true,
+        silent: false,
+        icon: "/static/icons/icon-192.png",
+      });
+    }
+  }
+
+  async function clearBreakNotification() {
+    if (!("serviceWorker" in navigator)) return;
+    const reg =
+      swReg || (await navigator.serviceWorker.getRegistration().catch(() => null));
+    if (reg && reg.active) {
+      reg.active.postMessage({ type: "CLEAR_BREAK_NOTIFICATION" });
+    }
+  }
+
   // Subsystems
   const renderer = new EkolRenderer(canvas);
   window.addEventListener("resize", () => renderer.resize());
@@ -292,6 +367,8 @@
       !profileModal.classList.contains("hidden") ||
       !menuModal.classList.contains("hidden") ||
       !cashierModal.classList.contains("hidden") ||
+      !studyPickerModal.classList.contains("hidden") ||
+      !breakPickerModal.classList.contains("hidden") ||
       !exitScreen.classList.contains("hidden") ||
       document.activeElement === chatInput,
   });
@@ -316,23 +393,38 @@
     };
   }
 
-  function setupAccessorySelector(gridEl, initialAccessory, onChange) {
-    let selected = initialAccessory || "none";
-    const btns = Array.from(gridEl.querySelectorAll(".accessory-btn"));
-    const apply = (val) => {
-      selected = val || "none";
-      for (const b of btns) {
-        b.classList.toggle("is-selected", b.dataset.accessory === selected);
+  function setupAccessoryCheckboxes(gridEl, initRibbon, initTie, onChange) {
+    const ribbonCb = gridEl.querySelector('input[data-acc="ribbon"]');
+    const tieCb = gridEl.querySelector('input[data-acc="tie"]');
+    const syncClasses = () => {
+      for (const cb of [ribbonCb, tieCb]) {
+        if (!cb) continue;
+        const card = cb.closest(".accessory-check-card");
+        if (card) card.classList.toggle("is-checked", cb.checked);
       }
-      if (onChange) onChange(selected);
     };
-    apply(selected);
-    for (const b of btns) {
-      b.addEventListener("click", () => apply(b.dataset.accessory));
+    const set = (hasRibbon, hasTie) => {
+      if (ribbonCb) ribbonCb.checked = Boolean(hasRibbon);
+      if (tieCb) tieCb.checked = Boolean(hasTie);
+      syncClasses();
+      if (onChange) onChange(Boolean(hasRibbon), Boolean(hasTie));
+    };
+    set(initRibbon, initTie);
+    for (const cb of [ribbonCb, tieCb]) {
+      if (!cb) continue;
+      cb.addEventListener("change", () => {
+        syncClasses();
+        if (onChange) {
+          onChange(Boolean(ribbonCb && ribbonCb.checked), Boolean(tieCb && tieCb.checked));
+        }
+      });
     }
     return {
-      get: () => selected,
-      set: apply,
+      get: () => ({
+        hasRibbon: Boolean(ribbonCb && ribbonCb.checked),
+        hasTie: Boolean(tieCb && tieCb.checked),
+      }),
+      set,
     };
   }
 
@@ -344,38 +436,42 @@
   let profileAccessoryPicker = null;
 
   function refreshWelcomePreviews(accOverride) {
-    const acc =
+    const state =
       accOverride !== undefined
         ? accOverride
         : welcomeAccessoryPicker
         ? welcomeAccessoryPicker.get()
-        : savedAccessory;
+        : { hasRibbon: savedHasRibbon, hasTie: savedHasTie };
+    const accKey = Sprites.normalizeAccessoryKey(state.hasRibbon, state.hasTie);
     welcomeAvatarGrid.querySelectorAll(".avatar-preview").forEach((c) => {
-      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, acc);
+      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, accKey);
     });
   }
 
   function refreshProfilePreviews(accOverride) {
-    const acc =
+    const state =
       accOverride !== undefined
         ? accOverride
         : profileAccessoryPicker
         ? profileAccessoryPicker.get()
-        : localPlayer.accessory;
+        : { hasRibbon: localPlayer.has_ribbon, hasTie: localPlayer.has_tie };
+    const accKey = Sprites.normalizeAccessoryKey(state.hasRibbon, state.hasTie);
     profileAvatarGrid.querySelectorAll(".avatar-preview").forEach((c) => {
-      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, acc);
+      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, accKey);
     });
   }
 
-  welcomeAccessoryPicker = setupAccessorySelector(
+  welcomeAccessoryPicker = setupAccessoryCheckboxes(
     welcomeAccessoryGrid,
-    savedAccessory,
-    (acc) => refreshWelcomePreviews(acc)
+    savedHasRibbon,
+    savedHasTie,
+    (hasRibbon, hasTie) => refreshWelcomePreviews({ hasRibbon, hasTie })
   );
-  profileAccessoryPicker = setupAccessorySelector(
+  profileAccessoryPicker = setupAccessoryCheckboxes(
     profileAccessoryGrid,
-    savedAccessory,
-    (acc) => refreshProfilePreviews(acc)
+    savedHasRibbon,
+    savedHasTie,
+    (hasRibbon, hasTie) => refreshProfilePreviews({ hasRibbon, hasTie })
   );
 
   // Animate avatar previews inside modals
@@ -386,13 +482,135 @@
   }, 320);
 
   function refreshMiniAvatar() {
-    Sprites.drawAvatarPreview(
-      hudAvatarMini,
-      localPlayer.avatar_type,
-      0,
-      localPlayer.accessory || "none"
+    const accKey = Sprites.normalizeAccessoryKey(
+      localPlayer.has_ribbon,
+      localPlayer.has_tie,
+      localPlayer.accessory
     );
+    Sprites.drawAvatarPreview(hudAvatarMini, localPlayer.avatar_type, 0, accKey);
   }
+
+  // Alarm-style scroll-snap wheel drum controller
+  function createWheelDrum(scrollerEl, values, formatFn, onSelect) {
+    const ITEM_H = 44;
+    let currentIndex = 0;
+    let scrollTimer = null;
+
+    scrollerEl.innerHTML = "";
+    const topSpacer = document.createElement("div");
+    topSpacer.className = "wheel-spacer";
+    scrollerEl.appendChild(topSpacer);
+
+    const items = values.map((val, idx) => {
+      const div = document.createElement("div");
+      div.className = "wheel-item";
+      div.dataset.value = String(val);
+      div.textContent = formatFn ? formatFn(val) : String(val);
+      div.addEventListener("click", () => setValue(val, true));
+      scrollerEl.appendChild(div);
+      return div;
+    });
+
+    const botSpacer = document.createElement("div");
+    botSpacer.className = "wheel-spacer";
+    scrollerEl.appendChild(botSpacer);
+
+    function markActive(idx) {
+      currentIndex = Math.max(0, Math.min(values.length - 1, idx));
+      items.forEach((el, i) => {
+        el.classList.toggle("is-active", i === currentIndex);
+      });
+    }
+
+    function setValue(val, smooth = false) {
+      const idx = values.indexOf(val);
+      if (idx === -1) return;
+      markActive(idx);
+      scrollerEl.scrollTo({
+        top: idx * ITEM_H,
+        behavior: smooth ? "smooth" : "auto",
+      });
+      if (onSelect) onSelect(values[currentIndex]);
+    }
+
+    scrollerEl.addEventListener("scroll", () => {
+      const idx = Math.max(
+        0,
+        Math.min(values.length - 1, Math.round(scrollerEl.scrollTop / ITEM_H))
+      );
+      if (idx !== currentIndex) {
+        markActive(idx);
+        if (onSelect) onSelect(values[currentIndex]);
+      }
+      if (scrollTimer) clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        const snapIdx = Math.max(
+          0,
+          Math.min(values.length - 1, Math.round(scrollerEl.scrollTop / ITEM_H))
+        );
+        const targetTop = snapIdx * ITEM_H;
+        if (Math.abs(scrollerEl.scrollTop - targetTop) > 1) {
+          scrollerEl.scrollTo({ top: targetTop, behavior: "smooth" });
+        }
+      }, 90);
+    });
+
+    markActive(0);
+    return {
+      getValue: () => values[currentIndex],
+      setValue,
+      getItems: () => items,
+    };
+  }
+
+  let studyHourWheel = null;
+  let studyMinWheel = null;
+  let breakMinWheel = null;
+  let studyWheelUpdating = false;
+
+  function syncStudyPickerState() {
+    if (!studyHourWheel || !studyMinWheel || studyWheelUpdating) return;
+    studyWheelUpdating = true;
+    const h = studyHourWheel.getValue();
+    let m = studyMinWheel.getValue();
+    if (h === 2 && m !== 0) {
+      m = 0;
+      studyMinWheel.setValue(0, false);
+    } else if (h === 0 && m < 5) {
+      m = 5;
+      studyMinWheel.setValue(5, false);
+    }
+    const minItems = studyMinWheel.getItems();
+    for (let i = 0; i < minItems.length; i++) {
+      const disabled = (h === 2 && i > 0) || (h === 0 && i < 5);
+      minItems[i].classList.toggle("is-disabled", disabled);
+    }
+    if (studyPickerSummary) {
+      studyPickerSummary.textContent = formatStudyWheelSummary(h, m);
+    }
+    studyWheelUpdating = false;
+  }
+
+  studyHourWheel = createWheelDrum(
+    studyHourWheelEl,
+    [0, 1, 2],
+    (v) => String(v),
+    () => syncStudyPickerState()
+  );
+  studyMinWheel = createWheelDrum(
+    studyMinWheelEl,
+    Array.from({ length: 60 }, (_, i) => i),
+    (v) => String(v).padStart(2, "0"),
+    () => syncStudyPickerState()
+  );
+  breakMinWheel = createWheelDrum(
+    breakMinWheelEl,
+    Array.from({ length: 30 }, (_, i) => i + 1),
+    (v) => String(v).padStart(2, "0"),
+    (v) => {
+      if (breakPickerSummary) breakPickerSummary.textContent = `${v} dk`;
+    }
+  );
 
   function updateRoomCounts(counts) {
     if (!counts || !countsPill) return;
@@ -451,6 +669,18 @@
     gameMatchPill.classList.remove("hidden");
   }
 
+  function isInStudyGrace() {
+    if (!localPlayer.is_studying) return false;
+    if (localPlayer.in_study_grace) return true;
+    if (localPlayer.study_ends_at) {
+      const endsMs = Date.parse(localPlayer.study_ends_at);
+      if (!Number.isNaN(endsMs) && network.getServerNowMs() >= endsMs) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function updateActionButtons() {
     if (!primaryActionBtn) return;
     if (gameActionBtn) {
@@ -458,7 +688,21 @@
       gameActionBtn.disabled = false;
     }
 
-    if (localPlayer.is_studying || localPlayer.is_eating) {
+    if (graceBannerEl) {
+      graceBannerEl.classList.toggle("hidden", !isInStudyGrace());
+    }
+
+    if (localPlayer.is_studying) {
+      primaryActionBtn.disabled = false;
+      if (isInStudyGrace()) {
+        primaryActionBtn.textContent = "Mola!";
+        primaryActionBtn.className = "action-btn is-break-ready";
+      } else {
+        primaryActionBtn.textContent = "Kalk";
+        primaryActionBtn.className = "action-btn is-stand-mode";
+      }
+      postStandLeaveBtn.classList.add("hidden");
+    } else if (localPlayer.is_eating) {
       primaryActionBtn.disabled = false;
       primaryActionBtn.textContent = "Kalk";
       primaryActionBtn.className = "action-btn is-stand-mode";
@@ -524,20 +768,73 @@
     updateGameMatchPill();
   }
 
+  function formatMMSS(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
   function updateTimerPill() {
     if (!timerPill || !timerText) return;
-    if (!localPlayer.is_studying || !localPlayer.study_started_at) {
-      timerPill.classList.add("hidden");
-      return;
+
+    if (localPlayer.is_studying && localPlayer.study_started_at) {
+      const nowMs = network.getServerNowMs();
+      const endsMs = localPlayer.study_ends_at ? Date.parse(localPlayer.study_ends_at) : NaN;
+      if (!Number.isNaN(endsMs)) {
+        const remSec = Math.ceil((endsMs - nowMs) / 1000);
+        if (remSec <= 0) {
+          if (!localPlayer.in_study_grace) {
+            localPlayer.in_study_grace = true;
+            updateActionButtons();
+          }
+          if (graceNotifiedForEndIso !== localPlayer.study_ends_at) {
+            graceNotifiedForEndIso = localPlayer.study_ends_at;
+            triggerSwNotice(
+              "SHOW_BREAK_TIME_NOTIFICATION",
+              "Mola zamanı!",
+              "Çalışma süren doldu. 30 dakika içinde uygulamaya girip mola başlatmazsan EKOL'den çıkarılacaksın.",
+              "ekol-study"
+            );
+            showToast("Mola zamanı! 30 dakika içinde 'Mola!' butonuna bas.");
+          }
+          const graceEndsMs = localPlayer.grace_ends_at
+            ? Date.parse(localPlayer.grace_ends_at)
+            : endsMs + 30 * 60 * 1000;
+          const graceRemSec = Math.max(0, Math.ceil((graceEndsMs - nowMs) / 1000));
+          timerText.textContent = `Mola Zamanı! • ${formatMMSS(graceRemSec)}`;
+          timerPill.className = "pill timer-pill is-grace";
+          timerPill.classList.remove("hidden");
+          return;
+        }
+        timerText.textContent = `Çalışıyor • ${formatHMS(remSec)}`;
+        timerPill.className = "pill timer-pill";
+        timerPill.classList.remove("hidden");
+        return;
+      }
+
+      const startedMs = Date.parse(localPlayer.study_started_at);
+      if (!Number.isNaN(startedMs)) {
+        const elapsedSec = Math.max(0, (nowMs - startedMs) / 1000);
+        timerText.textContent = `Çalışıyor • ${formatHMS(elapsedSec)}`;
+        timerPill.className = "pill timer-pill";
+        timerPill.classList.remove("hidden");
+        return;
+      }
     }
-    const startedMs = Date.parse(localPlayer.study_started_at);
-    if (Number.isNaN(startedMs)) {
-      timerPill.classList.add("hidden");
-      return;
+
+    if (localPlayer.on_break && localPlayer.break_ends_at) {
+      const breakEndsMs = Date.parse(localPlayer.break_ends_at);
+      if (!Number.isNaN(breakEndsMs)) {
+        const remBreakSec = Math.max(0, Math.ceil((breakEndsMs - network.getServerNowMs()) / 1000));
+        timerText.textContent = `Mola • ${formatMMSS(remBreakSec)}`;
+        timerPill.className = "pill timer-pill is-break";
+        timerPill.classList.remove("hidden");
+        return;
+      }
     }
-    const elapsedSec = Math.max(0, (network.getServerNowMs() - startedMs) / 1000);
-    timerText.textContent = `Çalışıyor • ${formatHMS(elapsedSec)}`;
-    timerPill.classList.remove("hidden");
+
+    timerPill.className = "pill timer-pill hidden";
   }
 
   function lockActionCooldown() {
@@ -564,10 +861,133 @@
     return false;
   }
 
+  function openStudyPickerModal(seat) {
+    if (!studyPickerModal || !seat) return;
+    pendingStudySeat = seat;
+    studyPickerModal.classList.remove("hidden");
+    // Position scroll-snap drums after modal is visible so scrollTop applies accurately
+    requestAnimationFrame(() => {
+      studyHourWheel.setValue(0, false);
+      studyMinWheel.setValue(25, false);
+      syncStudyPickerState();
+    });
+  }
+
+  function openBreakPickerModal() {
+    if (!breakPickerModal) return;
+    breakPickerModal.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      breakMinWheel.setValue(10, false);
+      if (breakPickerSummary) breakPickerSummary.textContent = "10 dk";
+    });
+  }
+
+  if (studyPickerCancelBtn) {
+    studyPickerCancelBtn.addEventListener("click", () => {
+      pendingStudySeat = null;
+      studyPickerModal.classList.add("hidden");
+    });
+  }
+
+  if (studyPickerStartBtn) {
+    studyPickerStartBtn.addEventListener("click", () => {
+      const seat = pendingStudySeat;
+      pendingStudySeat = null;
+      studyPickerModal.classList.add("hidden");
+      if (!seat || !inRoom) return;
+
+      const h = studyHourWheel.getValue();
+      const m = studyMinWheel.getValue();
+      const durationMinutes = Math.max(5, Math.min(120, h * 60 + m));
+
+      lockActionCooldown();
+      const seq = ++localActionSeq;
+      inFlightAction = { seq, type: "sit", startedAt: Date.now() };
+      preActionPos = { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir };
+      optimisticKind = "sit";
+      const nowServerMs = network.getServerNowMs();
+      localPlayer.is_studying = true;
+      localPlayer.seat_id = seat.seat_id;
+      localPlayer.x = seat.sit_x;
+      localPlayer.y = seat.sit_y;
+      localPlayer.dir = seat.sit_dir;
+      localPlayer.is_moving = false;
+      localPlayer.study_started_at = new Date(nowServerMs).toISOString();
+      localPlayer.study_ends_at = new Date(nowServerMs + durationMinutes * 60000).toISOString();
+      localPlayer.grace_ends_at = new Date(
+        nowServerMs + durationMinutes * 60000 + 30 * 60000
+      ).toISOString();
+      localPlayer.in_study_grace = false;
+      localPlayer.on_break = false;
+      localPlayer.break_ends_at = null;
+      graceNotifiedForEndIso = null;
+      hasStoodUpThisVisit = false;
+      nearestSeat = null;
+      clearBreakNotification();
+      updateTimerPill();
+      updateActionButtons();
+      triggerStudyNotification();
+      showToast(
+        `İyi çalışmalar! (${formatStudyWheelSummary(
+          Math.floor(durationMinutes / 60),
+          durationMinutes % 60
+        )})`
+      );
+      network.sendSit(seat.seat_id, seq, durationMinutes);
+    });
+  }
+
+  if (breakPickerCancelBtn) {
+    breakPickerCancelBtn.addEventListener("click", () => {
+      breakPickerModal.classList.add("hidden");
+    });
+  }
+
+  if (breakPickerStartBtn) {
+    breakPickerStartBtn.addEventListener("click", () => {
+      breakPickerModal.classList.add("hidden");
+      if (!inRoom || !localPlayer.is_studying) return;
+      const breakMinutes = Math.max(1, Math.min(30, breakMinWheel.getValue()));
+
+      lockActionCooldown();
+      const seq = ++localActionSeq;
+      const seat = MapData.SEATS[localPlayer.seat_id];
+      const standX = seat ? seat.stand_x : localPlayer.x;
+      const standY = seat ? seat.stand_y : localPlayer.y;
+      const nowServerMs = network.getServerNowMs();
+
+      inFlightAction = { seq, type: "start_break", startedAt: Date.now() };
+      optimisticKind = "start_break";
+      preActionPos = null;
+      localPlayer.is_studying = false;
+      localPlayer.seat_id = null;
+      localPlayer.study_started_at = null;
+      localPlayer.study_ends_at = null;
+      localPlayer.in_study_grace = false;
+      localPlayer.grace_ends_at = null;
+      localPlayer.on_break = true;
+      localPlayer.break_ends_at = new Date(nowServerMs + breakMinutes * 60000).toISOString();
+      localPlayer.x = standX;
+      localPlayer.y = standY;
+      localPlayer.is_moving = false;
+      graceNotifiedForEndIso = null;
+      clearStudyNotification();
+      updateTimerPill();
+      updateActionButtons();
+      showToast(`Mola başladı (${breakMinutes} dk)! Süre bitmeden masaya otur.`);
+      network.sendStartBreak(breakMinutes, seq);
+    });
+  }
+
   function handlePrimaryAction() {
     if (!inRoom || isActionPending) return;
     const nowMs = performance.now();
     if (nowMs - lastActionTriggerMs < ACTION_COOLDOWN_MS) return;
+
+    if (localPlayer.is_studying && isInStudyGrace()) {
+      openBreakPickerModal();
+      return;
+    }
 
     if (localPlayer.is_studying || localPlayer.is_eating) {
       lockActionCooldown();
@@ -593,9 +1013,13 @@
       }
       localPlayer.seat_id = null;
       localPlayer.study_started_at = null;
+      localPlayer.study_ends_at = null;
+      localPlayer.in_study_grace = false;
+      localPlayer.grace_ends_at = null;
       localPlayer.x = standX;
       localPlayer.y = standY;
       localPlayer.is_moving = false;
+      graceNotifiedForEndIso = null;
       if (!wasEating) {
         lastSessionDuration = approxDuration;
         hasStoodUpThisVisit = true;
@@ -676,35 +1100,28 @@
     }
 
     if (nearestSeat) {
-      lockActionCooldown();
-      const seq = ++localActionSeq;
-      const seat = nearestSeat;
-      inFlightAction = { seq, type: "sit", startedAt: Date.now() };
-      preActionPos = { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir };
-      optimisticKind = "sit";
-      localPlayer.seat_id = seat.seat_id;
-      localPlayer.x = seat.sit_x;
-      localPlayer.y = seat.sit_y;
-      localPlayer.dir = seat.sit_dir;
-      localPlayer.is_moving = false;
-      nearestSeat = null;
-
       if (localPlayer.order_item && localPlayer.order_paid) {
+        lockActionCooldown();
+        const seq = ++localActionSeq;
+        const seat = nearestSeat;
+        inFlightAction = { seq, type: "sit", startedAt: Date.now() };
+        preActionPos = { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir };
+        optimisticKind = "sit";
+        localPlayer.seat_id = seat.seat_id;
+        localPlayer.x = seat.sit_x;
+        localPlayer.y = seat.sit_y;
+        localPlayer.dir = seat.sit_dir;
+        localPlayer.is_moving = false;
+        nearestSeat = null;
         localPlayer.is_eating = true;
         localPlayer.eating_ends_at = new Date(network.getServerNowMs() + 5000).toISOString();
         updateTimerPill();
         updateActionButtons();
         showToast(`Afiyet olsun! ${localPlayer.order_item} yiyor...`);
+        network.sendSit(seat.seat_id, seq);
       } else {
-        localPlayer.is_studying = true;
-        localPlayer.study_started_at = new Date(network.getServerNowMs()).toISOString();
-        hasStoodUpThisVisit = false;
-        updateTimerPill();
-        updateActionButtons();
-        triggerStudyNotification();
-        showToast("İyi çalışmalar! Kahven masaya geldi.");
+        openStudyPickerModal(nearestSeat);
       }
-      network.sendSit(seat.seat_id, seq);
     }
   }
 
@@ -717,11 +1134,20 @@
   });
 
   if (gameActionBtn) {
+    let lastGameActionMs = 0;
     gameActionBtn.addEventListener("pointerdown", (e) => {
-      if (gameActionBtn.disabled || !inRoom || !localPlayer.game_id || isActionPending) return;
+      const nowMs = performance.now();
+      if (
+        gameActionBtn.disabled ||
+        !inRoom ||
+        !localPlayer.game_id ||
+        nowMs - lastGameActionMs < 350
+      ) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
-      lockActionCooldown();
+      lastGameActionMs = nowMs;
       const gt = MapData.GAME_TABLES[localPlayer.game_id];
       const fxKind = gt && gt.kind === "billiards" ? "billiards_shot" : "foosball_spin";
       renderer.triggerGameFx(localPlayer.game_id, fxKind);
@@ -871,6 +1297,7 @@
     inRoom = false;
     hasInitializedLocalPos = false;
     clearStudyNotification();
+    clearBreakNotification();
     radio.pauseByUser();
     network.sendLeave();
 
@@ -878,6 +1305,10 @@
     profileModal.classList.add("hidden");
     menuModal.classList.add("hidden");
     cashierModal.classList.add("hidden");
+    studyPickerModal.classList.add("hidden");
+    breakPickerModal.classList.add("hidden");
+    if (graceBannerEl) graceBannerEl.classList.add("hidden");
+    if (exitTitle) exitTitle.textContent = "EKOL'den çıkış yapıldı. Tekrar görüşmek üzere!";
     exitSummary.textContent =
       lastSessionDuration > 0
         ? `Son çalışma süren: ${formatTurkishDuration(lastSessionDuration)}. Verimli bir gündü!`
@@ -891,6 +1322,7 @@
   rejoinBtn.addEventListener("click", () => {
     radio.unlockAudio();
     exitScreen.classList.add("hidden");
+    if (exitTitle) exitTitle.textContent = "EKOL'den çıkış yapıldı. Tekrar görüşmek üzere!";
     hasInitializedLocalPos = false;
     hasStoodUpThisVisit = false;
     lastSessionDuration = 0;
@@ -898,7 +1330,8 @@
       client_id: clientId,
       nickname: localPlayer.nickname,
       avatar_type: localPlayer.avatar_type,
-      accessory: localPlayer.accessory || "none",
+      has_ribbon: Boolean(localPlayer.has_ribbon),
+      has_tie: Boolean(localPlayer.has_tie),
     });
   });
 
@@ -909,10 +1342,20 @@
         if (pendingJoinProfile) {
           localStorage.setItem(STORAGE_KEYS.NICKNAME, pendingJoinProfile.nickname);
           localStorage.setItem(STORAGE_KEYS.AVATAR, pendingJoinProfile.avatar_type);
-          localStorage.setItem(STORAGE_KEYS.ACCESSORY, pendingJoinProfile.accessory || "none");
+          localStorage.setItem(STORAGE_KEYS.HAS_RIBBON, pendingJoinProfile.has_ribbon ? "1" : "0");
+          localStorage.setItem(STORAGE_KEYS.HAS_TIE, pendingJoinProfile.has_tie ? "1" : "0");
+          localStorage.setItem(
+            STORAGE_KEYS.ACCESSORY,
+            Sprites.normalizeAccessoryKey(pendingJoinProfile.has_ribbon, pendingJoinProfile.has_tie)
+          );
           localPlayer.nickname = pendingJoinProfile.nickname;
           localPlayer.avatar_type = pendingJoinProfile.avatar_type;
-          localPlayer.accessory = pendingJoinProfile.accessory || "none";
+          localPlayer.has_ribbon = Boolean(pendingJoinProfile.has_ribbon);
+          localPlayer.has_tie = Boolean(pendingJoinProfile.has_tie);
+          localPlayer.accessory = Sprites.normalizeAccessoryKey(
+            localPlayer.has_ribbon,
+            localPlayer.has_tie
+          );
           pendingJoinProfile = null;
           inRoom = true;
           welcomeModal.classList.add("hidden");
@@ -949,7 +1392,15 @@
               // Client is the sole authority for walking (x, y); never rubber-band on reconnect
               localPlayer.total_study_seconds =
                 p.total_study_seconds ?? localPlayer.total_study_seconds;
-              localPlayer.accessory = p.accessory || localPlayer.accessory;
+              localPlayer.has_ribbon = Boolean(p.has_ribbon);
+              localPlayer.has_tie = Boolean(p.has_tie);
+              localPlayer.accessory = Sprites.normalizeAccessoryKey(
+                p.has_ribbon,
+                p.has_tie,
+                p.accessory
+              );
+              localPlayer.on_break = Boolean(p.on_break);
+              localPlayer.break_ends_at = p.break_ends_at || null;
               localPlayer.order_item = p.order_item ?? localPlayer.order_item;
               localPlayer.order_paid = p.order_paid ?? localPlayer.order_paid;
               network.sendMove(
@@ -1020,7 +1471,14 @@
           localPlayer.dir = msg.dir;
           localPlayer.is_moving = false;
           localPlayer.study_started_at = msg.study_started_at;
+          localPlayer.study_ends_at = msg.study_ends_at || null;
+          localPlayer.grace_ends_at = msg.grace_ends_at || null;
+          localPlayer.in_study_grace = Boolean(msg.in_study_grace);
+          localPlayer.on_break = false;
+          localPlayer.break_ends_at = null;
+          graceNotifiedForEndIso = null;
           hasStoodUpThisVisit = false;
+          clearBreakNotification();
           updateTimerPill();
           updateActionButtons();
           if (!alreadyOptimistic) {
@@ -1031,6 +1489,7 @@
           const rp = remotePlayers.get(msg.client_id);
           if (rp) {
             rp.is_studying = true;
+            rp.on_break = false;
             rp.seat_id = msg.seat_id;
             rp.x = msg.x;
             rp.y = msg.y;
@@ -1039,15 +1498,110 @@
             rp.dir = msg.dir;
             rp.is_moving = false;
             rp.study_started_at = msg.study_started_at;
+            rp.study_ends_at = msg.study_ends_at || null;
           }
         }
+        break;
+      }
+
+      case "study_time_up": {
+        if (msg.client_id === clientId) {
+          localPlayer.in_study_grace = true;
+          localPlayer.study_ends_at = msg.study_ends_at || localPlayer.study_ends_at;
+          localPlayer.grace_ends_at = msg.grace_ends_at || localPlayer.grace_ends_at;
+          updateTimerPill();
+          updateActionButtons();
+        }
+        break;
+      }
+
+      case "player_break_started": {
+        updateRoomCounts(msg.counts);
+        if (msg.client_id === clientId) {
+          if (isStaleLocalEvent(msg, ["start_break"])) break;
+          const alreadyOptimistic = optimisticKind === "start_break";
+          optimisticKind = null;
+          inFlightAction = null;
+          preActionPos = null;
+          localPlayer.is_studying = false;
+          localPlayer.seat_id = null;
+          localPlayer.study_started_at = null;
+          localPlayer.study_ends_at = null;
+          localPlayer.in_study_grace = false;
+          localPlayer.grace_ends_at = null;
+          localPlayer.on_break = true;
+          localPlayer.break_ends_at = msg.break_ends_at || null;
+          localPlayer.x = msg.x;
+          localPlayer.y = msg.y;
+          localPlayer.dir = msg.dir || localPlayer.dir;
+          localPlayer.total_study_seconds =
+            msg.total_study_seconds ?? localPlayer.total_study_seconds;
+          lastSessionDuration = msg.duration_seconds || 0;
+          graceNotifiedForEndIso = null;
+          clearStudyNotification();
+          updateTimerPill();
+          updateActionButtons();
+          if (!alreadyOptimistic) {
+            showToast(`Mola başladı (${msg.break_minutes || 10} dk)! Süre bitmeden masaya otur.`);
+          }
+        } else {
+          const rp = remotePlayers.get(msg.client_id);
+          if (rp) {
+            rp.is_studying = false;
+            rp.on_break = true;
+            rp.seat_id = null;
+            rp.study_started_at = null;
+            rp.x = msg.x;
+            rp.y = msg.y;
+            rp.targetX = msg.x;
+            rp.targetY = msg.y;
+            rp.is_moving = false;
+          }
+        }
+        break;
+      }
+
+      case "break_warning": {
+        const warnMsg = msg.message || "Molan bitmek üzere! Masaya oturmayı unutma.";
+        showToast(warnMsg);
+        triggerSwNotice("SHOW_BREAK_WARNING_NOTIFICATION", "Molan bitmek üzere!", warnMsg, "ekol-break-warn");
+        break;
+      }
+
+      case "kicked": {
+        inRoom = false;
+        hasInitializedLocalPos = false;
+        localPlayer.is_studying = false;
+        localPlayer.on_break = false;
+        localPlayer.in_study_grace = false;
+        localPlayer.seat_id = null;
+        localPlayer.study_started_at = null;
+        localPlayer.study_ends_at = null;
+        localPlayer.grace_ends_at = null;
+        localPlayer.break_ends_at = null;
+        clearStudyNotification();
+        clearBreakNotification();
+        radio.pauseByUser();
+        network.disconnectSilently();
+        hud.classList.add("hidden");
+        welcomeModal.classList.add("hidden");
+        profileModal.classList.add("hidden");
+        menuModal.classList.add("hidden");
+        cashierModal.classList.add("hidden");
+        studyPickerModal.classList.add("hidden");
+        breakPickerModal.classList.add("hidden");
+        if (graceBannerEl) graceBannerEl.classList.add("hidden");
+        if (exitTitle) exitTitle.textContent = "EKOL'den Çıkarıldın";
+        exitSummary.textContent =
+          msg.message || "Oturum süren dolduğu için EKOL'den çıkarıldın.";
+        exitScreen.classList.remove("hidden");
         break;
       }
 
       case "player_stood": {
         updateRoomCounts(msg.counts);
         if (msg.client_id === clientId) {
-          if (msg.reason !== "timeout" && isStaleLocalEvent(msg, ["stand"])) break;
+          if (msg.reason !== "timeout" && msg.reason !== "kicked" && isStaleLocalEvent(msg, ["stand"])) break;
           const alreadyOptimistic = optimisticKind === "stand";
           optimisticKind = null;
           inFlightAction = null;
@@ -1055,6 +1609,9 @@
           localPlayer.is_studying = false;
           localPlayer.seat_id = null;
           localPlayer.study_started_at = null;
+          localPlayer.study_ends_at = null;
+          localPlayer.in_study_grace = false;
+          localPlayer.grace_ends_at = null;
           localPlayer.x = msg.x;
           localPlayer.y = msg.y;
           localPlayer.dir = msg.dir || localPlayer.dir;
@@ -1062,12 +1619,13 @@
             msg.total_study_seconds ?? localPlayer.total_study_seconds;
           lastSessionDuration = msg.duration_seconds || 0;
           hasStoodUpThisVisit = true;
+          graceNotifiedForEndIso = null;
           updateTimerPill();
           updateActionButtons();
           clearStudyNotification();
           if (msg.reason === "timeout") {
-            showToast("8 saatlik çalışma süresi doldu, oturum kaydedildi.");
-          } else if (!alreadyOptimistic) {
+            showToast("Çalışma süresi doldu, oturum kaydedildi.");
+          } else if (!alreadyOptimistic && msg.reason !== "kicked") {
             showToast(`Çalışma kaydedildi (${formatTurkishDuration(lastSessionDuration)}).`);
           }
         } else {
@@ -1090,9 +1648,17 @@
         if (msg.client_id === clientId) {
           localPlayer.nickname = msg.nickname;
           localPlayer.avatar_type = msg.avatar_type;
-          localPlayer.accessory = msg.accessory || "none";
+          localPlayer.has_ribbon = Boolean(msg.has_ribbon);
+          localPlayer.has_tie = Boolean(msg.has_tie);
+          localPlayer.accessory = Sprites.normalizeAccessoryKey(
+            msg.has_ribbon,
+            msg.has_tie,
+            msg.accessory
+          );
           localStorage.setItem(STORAGE_KEYS.NICKNAME, msg.nickname);
           localStorage.setItem(STORAGE_KEYS.AVATAR, msg.avatar_type);
+          localStorage.setItem(STORAGE_KEYS.HAS_RIBBON, localPlayer.has_ribbon ? "1" : "0");
+          localStorage.setItem(STORAGE_KEYS.HAS_TIE, localPlayer.has_tie ? "1" : "0");
           localStorage.setItem(STORAGE_KEYS.ACCESSORY, localPlayer.accessory);
           refreshMiniAvatar();
           if (pendingProfileModalUpdate) {
@@ -1107,7 +1673,13 @@
           if (rp) {
             rp.nickname = msg.nickname;
             rp.avatar_type = msg.avatar_type;
-            rp.accessory = msg.accessory || "none";
+            rp.has_ribbon = Boolean(msg.has_ribbon);
+            rp.has_tie = Boolean(msg.has_tie);
+            rp.accessory = Sprites.normalizeAccessoryKey(
+              msg.has_ribbon,
+              msg.has_tie,
+              msg.accessory
+            );
           }
         }
         break;
@@ -1402,7 +1974,13 @@
     }
     localPlayer.nickname = profile.nickname;
     localPlayer.avatar_type = profile.avatar_type;
-    localPlayer.accessory = profile.accessory || "none";
+    localPlayer.has_ribbon = Boolean(profile.has_ribbon);
+    localPlayer.has_tie = Boolean(profile.has_tie);
+    localPlayer.accessory = Sprites.normalizeAccessoryKey(
+      localPlayer.has_ribbon,
+      localPlayer.has_tie,
+      profile.accessory
+    );
     inRoom = true;
     welcomeModal.classList.add("hidden");
     exitScreen.classList.add("hidden");
@@ -1436,15 +2014,24 @@
     welcomeNicknameInput.classList.remove("is-invalid");
     welcomeError.classList.add("hidden");
     const avatar = welcomeAvatarPicker.get();
-    const accessory = welcomeAccessoryPicker.get();
-    enterRoom({ client_id: clientId, nickname: nick, avatar_type: avatar, accessory }, true);
+    const acc = welcomeAccessoryPicker.get();
+    enterRoom(
+      {
+        client_id: clientId,
+        nickname: nick,
+        avatar_type: avatar,
+        has_ribbon: acc.hasRibbon,
+        has_tie: acc.hasTie,
+      },
+      true
+    );
   });
 
   // Profile Edit Modal
   profileBtn.addEventListener("click", () => {
     profileNicknameInput.value = localPlayer.nickname;
     profileAvatarPicker.set(localPlayer.avatar_type);
-    profileAccessoryPicker.set(localPlayer.accessory || "none");
+    profileAccessoryPicker.set(Boolean(localPlayer.has_ribbon), Boolean(localPlayer.has_tie));
     refreshProfilePreviews();
     profileTotalStats.textContent = `Toplam Çalışma: ${formatTurkishDuration(
       localPlayer.total_study_seconds || 0
@@ -1472,9 +2059,9 @@
     profileNicknameInput.classList.remove("is-invalid");
     profileError.classList.add("hidden");
     const avatar = profileAvatarPicker.get();
-    const accessory = profileAccessoryPicker.get();
+    const acc = profileAccessoryPicker.get();
     pendingProfileModalUpdate = true;
-    network.sendProfileUpdate(nick, avatar, accessory);
+    network.sendProfileUpdate(nick, avatar, acc.hasRibbon, acc.hasTie);
   });
 
   // Main 60 FPS Game Loop
@@ -1571,10 +2158,10 @@
         }
       }
 
-      // 3. Refresh study timer & match countdown once every ~250ms
-      if ((localPlayer.is_studying || localPlayer.game_id) && nowMs - lastHudTick > 250) {
+      // 3. Refresh study/break countdown & match countdown once every ~250ms
+      if ((localPlayer.is_studying || localPlayer.on_break || localPlayer.game_id) && nowMs - lastHudTick > 250) {
         lastHudTick = nowMs;
-        if (localPlayer.is_studying) updateTimerPill();
+        if (localPlayer.is_studying || localPlayer.on_break) updateTimerPill();
         if (localPlayer.game_id) updateGameMatchPill();
       }
     }
@@ -1604,7 +2191,8 @@
       client_id: clientId,
       nickname: savedNickname.trim().slice(0, 16),
       avatar_type: savedAvatar,
-      accessory: savedAccessory,
+      has_ribbon: savedHasRibbon,
+      has_tie: savedHasTie,
     });
   } else {
     // Draw initial modal previews immediately

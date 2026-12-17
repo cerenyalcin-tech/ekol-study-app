@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/css/style.css?v=9" />
+  <link rel="stylesheet" href="/static/css/style.css?v=11" />
 </head>
 <body>
   <!-- Fullscreen Pixel-Art Cafeteria Canvas -->
@@ -50,8 +50,11 @@
       <button id="ios-tip-close" type="button" aria-label="İpucunu kapat">✕</button>
     </div>
 
-    <!-- Transient Turkish Toast & Winner Banner -->
+    <!-- Transient Turkish Toast, Grace Alert & Winner Banner -->
     <div id="toast" class="toast hidden" role="status"></div>
+    <div id="grace-banner" class="grace-banner hidden" role="status">
+      Mola zamanı! 30 dakika içinde 'Mola!' butonuna bas.
+    </div>
     <div id="winner-banner" class="winner-banner hidden" role="status"></div>
 
     <!-- Collapsible Short-Message Chat Widget (Max 10 Words) -->
@@ -159,11 +162,18 @@
           </button>
         </div>
 
-        <span class="field-label">Aksesuar</span>
-        <div class="accessory-grid" id="welcome-accessory-grid">
-          <button type="button" class="accessory-btn is-selected" data-accessory="none">Yok</button>
-          <button type="button" class="accessory-btn" data-accessory="ribbon">Kurdele</button>
-          <button type="button" class="accessory-btn" data-accessory="tie">Kravat</button>
+        <span class="field-label">Aksesuar <small class="field-sub">(İstediğini seç)</small></span>
+        <div class="accessory-checks" id="welcome-accessory-grid">
+          <label class="accessory-check-card">
+            <input type="checkbox" data-acc="ribbon" />
+            <span class="acc-box" aria-hidden="true"></span>
+            <span>Kurdele</span>
+          </label>
+          <label class="accessory-check-card">
+            <input type="checkbox" data-acc="tie" />
+            <span class="acc-box" aria-hidden="true"></span>
+            <span>Kravat</span>
+          </label>
         </div>
 
         <p id="welcome-error" class="form-error hidden"></p>
@@ -205,11 +215,18 @@
           </button>
         </div>
 
-        <span class="field-label">Aksesuar</span>
-        <div class="accessory-grid" id="profile-accessory-grid">
-          <button type="button" class="accessory-btn is-selected" data-accessory="none">Yok</button>
-          <button type="button" class="accessory-btn" data-accessory="ribbon">Kurdele</button>
-          <button type="button" class="accessory-btn" data-accessory="tie">Kravat</button>
+        <span class="field-label">Aksesuar <small class="field-sub">(İstediğini seç)</small></span>
+        <div class="accessory-checks" id="profile-accessory-grid">
+          <label class="accessory-check-card">
+            <input type="checkbox" data-acc="ribbon" />
+            <span class="acc-box" aria-hidden="true"></span>
+            <span>Kurdele</span>
+          </label>
+          <label class="accessory-check-card">
+            <input type="checkbox" data-acc="tie" />
+            <span class="acc-box" aria-hidden="true"></span>
+            <span>Kravat</span>
+          </label>
         </div>
 
         <p id="profile-error" class="form-error hidden"></p>
@@ -247,6 +264,60 @@
     </div>
   </div>
 
+  <!-- Study Duration Alarm-Style Wheel Picker Modal -->
+  <div id="study-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card picker-modal-card" role="dialog" aria-modal="true" aria-labelledby="study-picker-title">
+      <div class="modal-badge">ÇALIŞMA ZAMANLAYICISI</div>
+      <h2 id="study-picker-title">Ne kadar çalışacaksın?</h2>
+      <p class="modal-subtitle">En az 5 dakika, en fazla 2 saat kesintisiz çalışma seçebilirsin.</p>
+      <div class="wheel-picker-wrap">
+        <div class="wheel-col">
+          <span class="wheel-label">Saat</span>
+          <div class="wheel-drum">
+            <div class="wheel-highlight" aria-hidden="true"></div>
+            <div id="study-hour-wheel" class="wheel-scroller" role="listbox" aria-label="Saat"></div>
+          </div>
+        </div>
+        <div class="wheel-sep" aria-hidden="true">:</div>
+        <div class="wheel-col">
+          <span class="wheel-label">Dakika</span>
+          <div class="wheel-drum">
+            <div class="wheel-highlight" aria-hidden="true"></div>
+            <div id="study-min-wheel" class="wheel-scroller" role="listbox" aria-label="Dakika"></div>
+          </div>
+        </div>
+      </div>
+      <div id="study-picker-summary" class="wheel-summary">25 dk</div>
+      <div class="modal-actions">
+        <button id="study-picker-cancel-btn" class="secondary-btn" type="button">İptal</button>
+        <button id="study-picker-start-btn" class="primary-submit-btn" type="button">Başla</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Break Duration Alarm-Style Wheel Picker Modal -->
+  <div id="break-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card picker-modal-card" role="dialog" aria-modal="true" aria-labelledby="break-picker-title">
+      <div class="modal-badge">MOLA ZAMANLAYICISI</div>
+      <h2 id="break-picker-title">Kaç dakika mola vereceksin?</h2>
+      <p class="modal-subtitle">1 ile 30 dakika arasında mola seç. Süre dolmadan masana dön!</p>
+      <div class="wheel-picker-wrap">
+        <div class="wheel-col">
+          <span class="wheel-label">Dakika</span>
+          <div class="wheel-drum">
+            <div class="wheel-highlight" aria-hidden="true"></div>
+            <div id="break-min-wheel" class="wheel-scroller" role="listbox" aria-label="Mola Dakikası"></div>
+          </div>
+        </div>
+      </div>
+      <div id="break-picker-summary" class="wheel-summary">10 dk</div>
+      <div class="modal-actions">
+        <button id="break-picker-cancel-btn" class="secondary-btn" type="button">İptal</button>
+        <button id="break-picker-start-btn" class="primary-submit-btn" type="button">Molaya Başla</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Exit Screen -->
   <div id="exit-screen" class="modal-backdrop hidden">
     <div class="modal-card exit-card" role="dialog" aria-modal="true" aria-labelledby="exit-title">
@@ -257,12 +328,12 @@
     </div>
   </div>
 
-  <script src="/static/js/map_data.js?v=9"></script>
-  <script src="/static/js/sprites.js?v=9"></script>
-  <script src="/static/js/renderer.js?v=9"></script>
-  <script src="/static/js/input.js?v=9"></script>
-  <script src="/static/js/network.js?v=9"></script>
-  <script src="/static/js/radio.js?v=9"></script>
-  <script src="/static/js/app.js?v=9"></script>
+  <script src="/static/js/map_data.js?v=11"></script>
+  <script src="/static/js/sprites.js?v=11"></script>
+  <script src="/static/js/renderer.js?v=11"></script>
+  <script src="/static/js/input.js?v=11"></script>
+  <script src="/static/js/network.js?v=11"></script>
+  <script src="/static/js/radio.js?v=11"></script>
+  <script src="/static/js/app.js?v=11"></script>
 </body>
 </html>

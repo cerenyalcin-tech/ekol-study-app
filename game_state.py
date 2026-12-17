@@ -30,7 +30,16 @@ VALID_DIRS = frozenset({"up", "down", "left", "right"})
 POSITION_BROADCAST_INTERVAL = 0.08  # ~12.5 Hz
 CLEANUP_INTERVAL = 3.0
 GHOST_WALK_TIMEOUT_SECONDS = 12
-MAX_STUDY_SECONDS = 8 * 3600  # 8-hour safety cap
+MIN_STUDY_MINUTES = 5
+MAX_STUDY_MINUTES = 120
+DEFAULT_STUDY_MINUTES = 25
+MAX_STUDY_SECONDS = MAX_STUDY_MINUTES * 60  # 2-hour max continuous study cap
+STUDY_GRACE_SECONDS = 30 * 60  # 30-minute post-study grace window
+MIN_BREAK_MINUTES = 1
+MAX_BREAK_MINUTES = 30
+DEFAULT_BREAK_MINUTES = 10
+BREAK_WARNING_SECONDS = 60  # 1-minute heads-up before break ends
+IDLE_FREE_ROAM_TIMEOUT_SECONDS = 15 * 60  # 15-minute idle kick for free-roaming players
 MAX_CHAT_WORDS = 10
 MAX_CHAT_CHARS = 70
 GAME_MATCH_DURATION_SECONDS = 10.0
@@ -202,10 +211,20 @@ class PlayerState:
     y: float
     dir: str = SPAWN_DIR
     accessory: str = "none"
+    has_ribbon: bool = False
+    has_tie: bool = False
     is_moving: bool = False
     is_studying: bool = False
     seat_id: str | None = None
     study_started_at: datetime | None = None
+    study_ends_at: datetime | None = None
+    study_duration_minutes: int = 0
+    in_study_grace: bool = False
+    grace_ends_at: datetime | None = None
+    on_break: bool = False
+    break_started_at: datetime | None = None
+    break_ends_at: datetime | None = None
+    break_warned_1min: bool = False
     total_study_seconds: int = 0
     order_item: str | None = None
     order_paid: bool = False
@@ -215,6 +234,7 @@ class PlayerState:
     game_slot: int | None = None
     connected: bool = False
     disconnected_at: datetime | None = None
+    last_activity_at: datetime = field(default_factory=db.utc_now)
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize public player state for room broadcasts and snapshots."""
@@ -222,7 +242,10 @@ class PlayerState:
             "client_id": self.client_id,
             "nickname": self.nickname,
             "avatar_type": self.avatar_type,
-            "accessory": self.accessory,
+            "accessory": encode_accessory_db(self.has_ribbon, self.has_tie),
+            "has_ribbon": self.has_ribbon,
+            "has_tie": self.has_tie,
+            "accessories": accessories_list(self.has_ribbon, self.has_tie),
             "x": round(self.x, 1),
             "y": round(self.y, 1),
             "dir": self.dir,
@@ -230,6 +253,13 @@ class PlayerState:
             "is_studying": self.is_studying,
             "seat_id": self.seat_id,
             "study_started_at": db.to_utc_iso(self.study_started_at),
+            "study_ends_at": db.to_utc_iso(self.study_ends_at),
+            "study_duration_minutes": self.study_duration_minutes,
+            "in_study_grace": self.in_study_grace,
+            "grace_ends_at": db.to_utc_iso(self.grace_ends_at),
+            "on_break": self.on_break,
+            "break_started_at": db.to_utc_iso(self.break_started_at),
+            "break_ends_at": db.to_utc_iso(self.break_ends_at),
             "total_study_seconds": self.total_study_seconds,
             "order_item": self.order_item,
             "order_paid": self.order_paid,
@@ -262,9 +292,74 @@ def sanitize_avatar(raw: Any) -> str:
 
 
 def sanitize_accessory(raw: Any) -> str:
-    """Validate optional wearable accessory."""
+    """Validate legacy single-string accessory."""
     val = str(raw or "").strip().lower()
     return val if val in VALID_ACCESSORIES else "none"
+
+
+def encode_accessory_db(has_ribbon: bool, has_tie: bool) -> str:
+    """Encode dual boolean accessories into compact DB column string."""
+    if has_ribbon and has_tie:
+        return "ribbon,tie"
+    if has_ribbon:
+        return "ribbon"
+    if has_tie:
+        return "tie"
+    return "none"
+
+
+def accessories_list(has_ribbon: bool, has_tie: bool) -> list[str]:
+    """Return active Turkish accessory identifiers."""
+    out: list[str] = []
+    if has_ribbon:
+        out.append("kurdele")
+    if has_tie:
+        out.append("kravat")
+    return out
+
+
+def parse_accessories(
+    data: dict[str, Any],
+    fallback_ribbon: bool = False,
+    fallback_tie: bool = False,
+) -> tuple[bool, bool]:
+    """Parse simultaneous Kurdele + Kravat flags from WS payload or DB string."""
+    if "has_ribbon" in data or "has_tie" in data:
+        return bool(data.get("has_ribbon", False)), bool(data.get("has_tie", False))
+    if isinstance(data.get("accessories"), list):
+        items = {str(x).strip().lower() for x in data["accessories"]}
+        return (
+            "kurdele" in items or "ribbon" in items,
+            "kravat" in items or "tie" in items,
+        )
+    if "accessory" in data:
+        raw = str(data.get("accessory") or "").strip().lower()
+        if raw in ("ribbon,tie", "tie,ribbon", "both"):
+            return True, True
+        return ("ribbon" in raw or "kurdele" in raw), ("tie" in raw or "kravat" in raw)
+    return fallback_ribbon, fallback_tie
+
+
+def clamp_study_minutes(raw: Any) -> int:
+    """Clamp requested study duration to [5, 120] minutes."""
+    if raw is None:
+        return DEFAULT_STUDY_MINUTES
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_STUDY_MINUTES
+    return max(MIN_STUDY_MINUTES, min(MAX_STUDY_MINUTES, val))
+
+
+def clamp_break_minutes(raw: Any) -> int:
+    """Clamp requested break duration to [1, 30] minutes."""
+    if raw is None:
+        return DEFAULT_BREAK_MINUTES
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_BREAK_MINUTES
+    return max(MIN_BREAK_MINUTES, min(MAX_BREAK_MINUTES, val))
 
 
 def sanitize_dir(raw: Any) -> str:
@@ -296,6 +391,7 @@ class ConnectionManager:
             gid: GameMatchState(game_id=gid) for gid in GAME_TABLES
         }
         self._eating_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.pending_kick_notices: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
@@ -392,6 +488,7 @@ class ConnectionManager:
             if (
                 not other.connected
                 and not other.is_studying
+                and not other.on_break
                 and other.disconnected_at is not None
                 and (now - other.disconnected_at).total_seconds()
                 >= GHOST_WALK_TIMEOUT_SECONDS
@@ -404,9 +501,8 @@ class ConnectionManager:
         return False
 
     async def hydrate_from_db(self) -> None:
-        """Load persisted seated study sessions on startup; expire sessions > 8 hours."""
+        """Load persisted seated study sessions on startup; expire past-grace sessions."""
         now = db.utc_now()
-        cutoff = now - timedelta(seconds=MAX_STUDY_SECONDS)
         async with self._lock:
             async with db.async_session_factory() as session:
                 stmt = (
@@ -416,8 +512,14 @@ class ConnectionManager:
                 rows = (await session.execute(stmt)).all()
                 for active, user in rows:
                     started = db.ensure_utc(active.started_at) or now
-                    if started <= cutoff or active.seat_id not in SEATS:
-                        ended = min(now, started + timedelta(seconds=MAX_STUDY_SECONDS))
+                    study_ends = db.ensure_utc(getattr(active, "study_ends_at", None)) or (
+                        started + timedelta(seconds=MAX_STUDY_SECONDS)
+                    )
+                    grace_ends = db.ensure_utc(getattr(active, "grace_ends_at", None)) or (
+                        study_ends + timedelta(seconds=STUDY_GRACE_SECONDS)
+                    )
+                    if now >= grace_ends or active.seat_id not in SEATS:
+                        ended = min(now, study_ends)
                         duration = max(0, min(MAX_STUDY_SECONDS, int((ended - started).total_seconds())))
                         session.add(
                             db.StudyLog(
@@ -432,11 +534,20 @@ class ConnectionManager:
                         continue
 
                     seat = SEATS[active.seat_id]
+                    has_ribbon, has_tie = parse_accessories(
+                        {"accessory": getattr(user, "accessory", "none")}
+                    )
+                    dur_mins = max(
+                        MIN_STUDY_MINUTES,
+                        min(MAX_STUDY_MINUTES, int(round((study_ends - started).total_seconds() / 60))),
+                    )
                     self.players[user.client_id] = PlayerState(
                         client_id=user.client_id,
                         nickname=sanitize_nickname(user.nickname),
                         avatar_type=sanitize_avatar(user.avatar_type),
-                        accessory=sanitize_accessory(getattr(user, "accessory", "none")),
+                        accessory=encode_accessory_db(has_ribbon, has_tie),
+                        has_ribbon=has_ribbon,
+                        has_tie=has_tie,
                         x=seat.sit_x,
                         y=seat.sit_y,
                         dir=seat.sit_dir,
@@ -444,9 +555,14 @@ class ConnectionManager:
                         is_studying=True,
                         seat_id=seat.seat_id,
                         study_started_at=started,
+                        study_ends_at=study_ends,
+                        study_duration_minutes=dur_mins,
+                        in_study_grace=(now >= study_ends),
+                        grace_ends_at=grace_ends,
                         total_study_seconds=user.total_study_seconds,
                         connected=False,
                         disconnected_at=now,
+                        last_activity_at=now,
                     )
                 await session.commit()
 
@@ -485,12 +601,24 @@ class ConnectionManager:
 
         nickname = sanitize_nickname(data.get("nickname"))
         avatar_type = sanitize_avatar(data.get("avatar_type"))
-        has_accessory = "accessory" in data
-        accessory = sanitize_accessory(data.get("accessory"))
+        has_acc_field = any(
+            k in data for k in ("has_ribbon", "has_tie", "accessories", "accessory")
+        )
+        req_ribbon, req_tie = parse_accessories(data)
+        auto_reconnect = bool(data.get("auto_reconnect", False))
         now = db.utc_now()
 
         old_ws: WebSocket | None = None
         async with self._lock:
+            if auto_reconnect and client_id in self.pending_kick_notices:
+                kick_notice = self.pending_kick_notices.pop(client_id)
+                await self.send_personal(
+                    websocket,
+                    {"type": "kicked", **kick_notice},
+                )
+                return None
+            self.pending_kick_notices.pop(client_id, None)
+
             if self.is_nickname_taken_locked(client_id, nickname, now):
                 await self.send_personal(
                     websocket,
@@ -508,11 +636,13 @@ class ConnectionManager:
             async with db.async_session_factory() as session:
                 user = await session.get(db.User, client_id)
                 if user is None:
+                    has_ribbon, has_tie = req_ribbon, req_tie
+                    acc_str = encode_accessory_db(has_ribbon, has_tie)
                     user = db.User(
                         client_id=client_id,
                         nickname=nickname,
                         avatar_type=avatar_type,
-                        accessory=accessory,
+                        accessory=acc_str,
                         total_study_seconds=0,
                         last_seen=now,
                     )
@@ -520,18 +650,28 @@ class ConnectionManager:
                 else:
                     user.nickname = nickname
                     user.avatar_type = avatar_type
-                    if has_accessory:
-                        user.accessory = accessory
+                    if has_acc_field:
+                        has_ribbon, has_tie = req_ribbon, req_tie
+                        user.accessory = encode_accessory_db(has_ribbon, has_tie)
                     else:
-                        accessory = sanitize_accessory(getattr(user, "accessory", "none"))
+                        has_ribbon, has_tie = parse_accessories(
+                            {"accessory": getattr(user, "accessory", "none")}
+                        )
+                    acc_str = encode_accessory_db(has_ribbon, has_tie)
                     user.last_seen = now
 
                 active = await session.get(db.ActiveSession, client_id)
-                # Ensure expired active session (>8h) is closed cleanly before restoring
+                # Ensure expired active session (past study+grace) is closed cleanly before restoring
                 if active is not None:
                     started = db.ensure_utc(active.started_at) or now
-                    if (now - started).total_seconds() >= MAX_STUDY_SECONDS or active.seat_id not in SEATS:
-                        ended = min(now, started + timedelta(seconds=MAX_STUDY_SECONDS))
+                    study_ends = db.ensure_utc(getattr(active, "study_ends_at", None)) or (
+                        started + timedelta(seconds=MAX_STUDY_SECONDS)
+                    )
+                    grace_ends = db.ensure_utc(getattr(active, "grace_ends_at", None)) or (
+                        study_ends + timedelta(seconds=STUDY_GRACE_SECONDS)
+                    )
+                    if now >= grace_ends or active.seat_id not in SEATS:
+                        ended = min(now, study_ends)
                         duration = max(0, min(MAX_STUDY_SECONDS, int((ended - started).total_seconds())))
                         session.add(
                             db.StudyLog(
@@ -552,15 +692,35 @@ class ConnectionManager:
             if existing is not None:
                 existing.nickname = nickname
                 existing.avatar_type = avatar_type
-                existing.accessory = accessory
+                existing.accessory = acc_str
+                existing.has_ribbon = has_ribbon
+                existing.has_tie = has_tie
                 existing.connected = True
                 existing.disconnected_at = None
+                existing.last_activity_at = now
                 existing.total_study_seconds = total_study_seconds
                 if active is not None and active.seat_id in SEATS:
                     seat = SEATS[active.seat_id]
+                    started = db.ensure_utc(active.started_at) or now
+                    study_ends = db.ensure_utc(getattr(active, "study_ends_at", None)) or (
+                        started + timedelta(seconds=MAX_STUDY_SECONDS)
+                    )
+                    grace_ends = db.ensure_utc(getattr(active, "grace_ends_at", None)) or (
+                        study_ends + timedelta(seconds=STUDY_GRACE_SECONDS)
+                    )
                     existing.is_studying = True
                     existing.seat_id = seat.seat_id
-                    existing.study_started_at = db.ensure_utc(active.started_at)
+                    existing.study_started_at = started
+                    existing.study_ends_at = study_ends
+                    existing.grace_ends_at = grace_ends
+                    existing.in_study_grace = now >= study_ends
+                    existing.study_duration_minutes = max(
+                        MIN_STUDY_MINUTES,
+                        min(MAX_STUDY_MINUTES, int(round((study_ends - started).total_seconds() / 60))),
+                    )
+                    existing.on_break = False
+                    existing.break_started_at = None
+                    existing.break_ends_at = None
                     existing.x = seat.sit_x
                     existing.y = seat.sit_y
                     existing.dir = seat.sit_dir
@@ -568,21 +728,39 @@ class ConnectionManager:
                 player = existing
             elif active is not None and active.seat_id in SEATS:
                 seat = SEATS[active.seat_id]
+                started = db.ensure_utc(active.started_at) or now
+                study_ends = db.ensure_utc(getattr(active, "study_ends_at", None)) or (
+                    started + timedelta(seconds=MAX_STUDY_SECONDS)
+                )
+                grace_ends = db.ensure_utc(getattr(active, "grace_ends_at", None)) or (
+                    study_ends + timedelta(seconds=STUDY_GRACE_SECONDS)
+                )
+                dur_mins = max(
+                    MIN_STUDY_MINUTES,
+                    min(MAX_STUDY_MINUTES, int(round((study_ends - started).total_seconds() / 60))),
+                )
                 player = PlayerState(
                     client_id=client_id,
                     nickname=nickname,
                     avatar_type=avatar_type,
-                    accessory=accessory,
+                    accessory=acc_str,
+                    has_ribbon=has_ribbon,
+                    has_tie=has_tie,
                     x=seat.sit_x,
                     y=seat.sit_y,
                     dir=seat.sit_dir,
                     is_moving=False,
                     is_studying=True,
                     seat_id=seat.seat_id,
-                    study_started_at=db.ensure_utc(active.started_at),
+                    study_started_at=started,
+                    study_ends_at=study_ends,
+                    study_duration_minutes=dur_mins,
+                    in_study_grace=(now >= study_ends),
+                    grace_ends_at=grace_ends,
                     total_study_seconds=total_study_seconds,
                     connected=True,
                     disconnected_at=None,
+                    last_activity_at=now,
                 )
                 self.players[client_id] = player
             else:
@@ -590,7 +768,9 @@ class ConnectionManager:
                     client_id=client_id,
                     nickname=nickname,
                     avatar_type=avatar_type,
-                    accessory=accessory,
+                    accessory=acc_str,
+                    has_ribbon=has_ribbon,
+                    has_tie=has_tie,
                     x=SPAWN_X,
                     y=SPAWN_Y,
                     dir=SPAWN_DIR,
@@ -601,6 +781,7 @@ class ConnectionManager:
                     total_study_seconds=total_study_seconds,
                     connected=True,
                     disconnected_at=None,
+                    last_activity_at=now,
                 )
                 self.players[client_id] = player
 
@@ -648,6 +829,7 @@ class ConnectionManager:
         player.y = ny
         player.dir = sanitize_dir(data.get("dir"))
         player.is_moving = bool(data.get("is_moving", False))
+        player.last_activity_at = db.utc_now()
         self.dirty_positions.add(client_id)
 
     async def handle_chat(
@@ -673,6 +855,7 @@ class ConnectionManager:
         if player is None:
             return
         now = db.utc_now()
+        player.last_activity_at = now
         await self.broadcast(
             {
                 "type": "chat_message",
@@ -706,6 +889,7 @@ class ConnectionManager:
                 return
             player.order_item = item
             player.order_paid = False
+            player.last_activity_at = db.utc_now()
         await self.broadcast(
             {
                 "type": "player_order_updated",
@@ -739,6 +923,7 @@ class ConnectionManager:
             if player.order_paid:
                 return
             player.order_paid = True
+            player.last_activity_at = db.utc_now()
             paid_item = player.order_item
         await self.broadcast(
             {
@@ -805,10 +990,12 @@ class ConnectionManager:
             return
 
         now = db.utc_now()
+        duration_minutes = clamp_study_minutes(data.get("duration_minutes"))
         async with self._lock:
             player = self.players.get(client_id)
             if player is None:
                 return
+            player.last_activity_at = now
 
             if player.is_studying and player.seat_id == seat_id:
                 await self.send_personal(
@@ -821,6 +1008,11 @@ class ConnectionManager:
                         "y": seat.sit_y,
                         "dir": seat.sit_dir,
                         "study_started_at": db.to_utc_iso(player.study_started_at),
+                        "study_ends_at": db.to_utc_iso(player.study_ends_at),
+                        "grace_ends_at": db.to_utc_iso(player.grace_ends_at),
+                        "duration_minutes": player.study_duration_minutes,
+                        "in_study_grace": player.in_study_grace,
+                        "on_break": False,
                         "server_time": db.to_utc_iso(now),
                         "counts": self.get_counts(),
                         "action_seq": action_seq,
@@ -930,18 +1122,24 @@ class ConnectionManager:
                         )
                         return
 
+                    study_ends_at = now + timedelta(minutes=duration_minutes)
+                    grace_ends_at = study_ends_at + timedelta(seconds=STUDY_GRACE_SECONDS)
                     existing_active = await session.get(db.ActiveSession, client_id)
                     if existing_active is None:
                         existing_active = db.ActiveSession(
                             client_id=client_id,
                             seat_id=seat_id,
                             started_at=now,
+                            study_ends_at=study_ends_at,
+                            grace_ends_at=grace_ends_at,
                             is_studying=True,
                         )
                         session.add(existing_active)
                     else:
                         existing_active.seat_id = seat_id
                         existing_active.started_at = now
+                        existing_active.study_ends_at = study_ends_at
+                        existing_active.grace_ends_at = grace_ends_at
                         existing_active.is_studying = True
 
                     user = await session.get(db.User, client_id)
@@ -952,6 +1150,14 @@ class ConnectionManager:
                 player.is_studying = True
                 player.seat_id = seat.seat_id
                 player.study_started_at = now
+                player.study_ends_at = study_ends_at
+                player.study_duration_minutes = duration_minutes
+                player.in_study_grace = False
+                player.grace_ends_at = grace_ends_at
+                player.on_break = False
+                player.break_started_at = None
+                player.break_ends_at = None
+                player.break_warned_1min = False
                 player.x = seat.sit_x
                 player.y = seat.sit_y
                 player.dir = seat.sit_dir
@@ -972,6 +1178,11 @@ class ConnectionManager:
                 "y": seat.sit_y,
                 "dir": seat.sit_dir,
                 "study_started_at": db.to_utc_iso(now),
+                "study_ends_at": db.to_utc_iso(study_ends_at),
+                "grace_ends_at": db.to_utc_iso(grace_ends_at),
+                "duration_minutes": duration_minutes,
+                "in_study_grace": False,
+                "on_break": False,
                 "server_time": db.to_utc_iso(now),
                 "counts": counts,
                 "action_seq": action_seq,
@@ -997,10 +1208,15 @@ class ConnectionManager:
                 if active is not None
                 else db.ensure_utc(player.study_started_at)
             )
+            study_cap = db.ensure_utc(
+                player.study_ends_at
+                or (getattr(active, "study_ends_at", None) if active is not None else None)
+            )
             if started_at is not None:
-                raw_duration = int((now - started_at).total_seconds())
+                cap_end = study_cap or (started_at + timedelta(seconds=MAX_STUDY_SECONDS))
+                ended_at = max(started_at, min(now, cap_end))
+                raw_duration = int((ended_at - started_at).total_seconds())
                 duration_seconds = max(0, min(MAX_STUDY_SECONDS, raw_duration))
-                ended_at = min(now, started_at + timedelta(seconds=MAX_STUDY_SECONDS))
                 session.add(
                     db.StudyLog(
                         client_id=player.client_id,
@@ -1021,6 +1237,10 @@ class ConnectionManager:
         player.is_studying = False
         player.seat_id = None
         player.study_started_at = None
+        player.study_ends_at = None
+        player.study_duration_minutes = 0
+        player.in_study_grace = False
+        player.grace_ends_at = None
         player.x = stand_x
         player.y = stand_y
         player.is_moving = False
@@ -1051,6 +1271,7 @@ class ConnectionManager:
             player = self.players.get(client_id)
             if player is None:
                 return
+            player.last_activity_at = now
             if player.is_eating:
                 task = self._eating_tasks.pop(client_id, None)
                 if task is not None:
@@ -1079,6 +1300,56 @@ class ConnectionManager:
                 event = await self._finish_study_session_locked(player, now, reason="manual")
         if event is not None:
             event["action_seq"] = action_seq
+            await self.broadcast(event)
+
+    async def handle_start_break(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any] | None = None
+    ) -> None:
+        """Transition a studying player into break mode, stand them up, and start break timer."""
+        now = db.utc_now()
+        payload_data = data or {}
+        action_seq = payload_data.get("action_seq")
+        break_minutes = clamp_break_minutes(payload_data.get("break_minutes"))
+
+        event: dict[str, Any] | None = None
+        async with self._lock:
+            player = self.players.get(client_id)
+            if player is None:
+                return
+            if not player.is_studying:
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "error",
+                        "message": "Mola başlatmak için bir masada çalışıyor olmalısın.",
+                    },
+                )
+                return
+
+            stood_info = await self._finish_study_session_locked(player, now, reason="break")
+            break_ends = now + timedelta(minutes=break_minutes)
+            player.on_break = True
+            player.break_started_at = now
+            player.break_ends_at = break_ends
+            player.break_warned_1min = False
+            player.last_activity_at = now
+
+            event = {
+                "type": "player_break_started",
+                "client_id": client_id,
+                "x": round(player.x, 1),
+                "y": round(player.y, 1),
+                "dir": player.dir,
+                "duration_seconds": stood_info["duration_seconds"] if stood_info else 0,
+                "total_study_seconds": player.total_study_seconds,
+                "break_minutes": break_minutes,
+                "break_ends_at": db.to_utc_iso(break_ends),
+                "server_time": db.to_utc_iso(now),
+                "counts": self.get_counts(),
+                "action_seq": action_seq,
+            }
+
+        if event is not None:
             await self.broadcast(event)
 
     def _start_game_match_locked(self, game_id: str, now: datetime) -> None:
@@ -1262,6 +1533,7 @@ class ConnectionManager:
             player.y = chosen_slot.play_y
             player.dir = chosen_slot.play_dir
             player.is_moving = False
+            player.last_activity_at = now
             self.dirty_positions.discard(client_id)
 
             match = self.game_matches.get(game_id)
@@ -1315,6 +1587,7 @@ class ConnectionManager:
             player.x = stand_x
             player.y = stand_y
             player.is_moving = False
+            player.last_activity_at = db.utc_now()
             self.dirty_positions.discard(client_id)
             self._remove_player_from_match_locked(client_id, left_game_id)
             table_count = sum(1 for p in self.players.values() if p.game_id == left_game_id)
@@ -1342,6 +1615,7 @@ class ConnectionManager:
             player = self.players.get(client_id)
             if player is None or not player.game_id:
                 return
+            player.last_activity_at = now
             game_id = player.game_id
             gt = GAME_TABLES.get(game_id)
             match = self.game_matches.get(game_id)
@@ -1392,11 +1666,9 @@ class ConnectionManager:
     async def handle_profile_update(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]
     ) -> None:
-        """Update player's nickname, avatar, and accessory in memory and database."""
+        """Update player's nickname, avatar, and dual accessories in memory and database."""
         nickname = sanitize_nickname(data.get("nickname"))
         avatar_type = sanitize_avatar(data.get("avatar_type"))
-        has_accessory = "accessory" in data
-        accessory = sanitize_accessory(data.get("accessory"))
         now = db.utc_now()
 
         async with self._lock:
@@ -1413,18 +1685,23 @@ class ConnectionManager:
                     },
                 )
                 return
-            if not has_accessory:
-                accessory = player.accessory
+            has_ribbon, has_tie = parse_accessories(
+                data, fallback_ribbon=player.has_ribbon, fallback_tie=player.has_tie
+            )
+            acc_str = encode_accessory_db(has_ribbon, has_tie)
             player.nickname = nickname
             player.avatar_type = avatar_type
-            player.accessory = accessory
+            player.accessory = acc_str
+            player.has_ribbon = has_ribbon
+            player.has_tie = has_tie
+            player.last_activity_at = now
 
             async with db.async_session_factory() as session:
                 user = await session.get(db.User, client_id)
                 if user is not None:
                     user.nickname = nickname
                     user.avatar_type = avatar_type
-                    user.accessory = accessory
+                    user.accessory = acc_str
                     user.last_seen = now
                     await session.commit()
 
@@ -1434,7 +1711,10 @@ class ConnectionManager:
                 "client_id": client_id,
                 "nickname": nickname,
                 "avatar_type": avatar_type,
-                "accessory": accessory,
+                "accessory": acc_str,
+                "has_ribbon": has_ribbon,
+                "has_tie": has_tie,
+                "accessories": accessories_list(has_ribbon, has_tie),
             }
         )
 
@@ -1516,30 +1796,147 @@ class ConnectionManager:
                 player.is_moving = False
                 player.disconnected_at = now
 
+    async def _kick_player_locked(
+        self, cid: str, code: str, message: str, now: datetime
+    ) -> tuple[WebSocket | None, dict[str, Any] | None, dict[str, Any]]:
+        """Remove a player from EKOL due to grace/break/idle expiration. Caller holds _lock."""
+        eat_task = self._eating_tasks.pop(cid, None)
+        if eat_task is not None:
+            eat_task.cancel()
+
+        player = self.players.get(cid)
+        stood_event: dict[str, Any] | None = None
+        if player is not None:
+            if player.is_studying:
+                stood_event = await self._finish_study_session_locked(player, now, reason="kicked")
+            if player.game_id:
+                gid = player.game_id
+                player.game_id = None
+                player.game_slot = None
+                self._remove_player_from_match_locked(cid, gid)
+            self.players.pop(cid, None)
+
+        self.dirty_positions.discard(cid)
+        ws_to_kick = self.sockets.pop(cid, None)
+        if ws_to_kick is None:
+            self.pending_kick_notices[cid] = {"code": code, "message": message}
+        left_event = {
+            "type": "player_left",
+            "client_id": cid,
+            "counts": self.get_counts(),
+        }
+        return ws_to_kick, stood_event, left_event
+
     async def run_cleanup_tick(self, now: datetime | None = None) -> None:
-        """Execute one pass of ghost-walker cleanup and 8-hour study timeout."""
+        """Enforce study grace, break expiry/warning, idle kick, and 12s walker cleanup."""
         current_time = now or db.utc_now()
         stood_events: list[dict[str, Any]] = []
         left_events: list[dict[str, Any]] = []
+        broadcast_events: list[dict[str, Any]] = []
+        personal_notices: list[tuple[WebSocket, dict[str, Any]]] = []
+        kicks_to_deliver: list[tuple[WebSocket, dict[str, str]]] = []
 
         async with self._lock:
             for cid in list(self.players.keys()):
-                player = self.players[cid]
+                player = self.players.get(cid)
+                if player is None:
+                    continue
 
-                # 1. Enforce 8-hour safety cap on active study sessions
-                if player.is_studying and player.study_started_at is not None:
-                    started = db.ensure_utc(player.study_started_at)
-                    if started and (current_time - started).total_seconds() >= MAX_STUDY_SECONDS:
-                        stood = await self._finish_study_session_locked(
-                            player, current_time, reason="timeout"
+                # 1. Study countdown end -> enter 30-min grace period & auto-kick on expiry
+                if player.is_studying:
+                    started = db.ensure_utc(player.study_started_at) or current_time
+                    study_ends = db.ensure_utc(player.study_ends_at) or (
+                        started + timedelta(seconds=MAX_STUDY_SECONDS)
+                    )
+                    grace_ends = db.ensure_utc(player.grace_ends_at) or (
+                        study_ends + timedelta(seconds=STUDY_GRACE_SECONDS)
+                    )
+
+                    if current_time >= grace_ends:
+                        ws_kick, stood_ev, left_ev = await self._kick_player_locked(
+                            cid,
+                            "GRACE_EXPIRED",
+                            "30 dakika boyunca mola başlatmadığın için EKOL'den çıkarıldın.",
+                            current_time,
                         )
-                        if stood is not None:
-                            stood_events.append(stood)
+                        if stood_ev is not None:
+                            stood_events.append(stood_ev)
+                        left_events.append(left_ev)
+                        if ws_kick is not None:
+                            kicks_to_deliver.append(
+                                (
+                                    ws_kick,
+                                    {
+                                        "type": "kicked",
+                                        "code": "GRACE_EXPIRED",
+                                        "message": "30 dakika boyunca mola başlatmadığın için EKOL'den çıkarıldın.",
+                                    },
+                                )
+                            )
+                        continue
 
-                # 2. Remove disconnected walking (non-studying) players after 12s
+                    if current_time >= study_ends and not player.in_study_grace:
+                        player.in_study_grace = True
+                        player.grace_ends_at = grace_ends
+                        broadcast_events.append(
+                            {
+                                "type": "study_time_up",
+                                "client_id": cid,
+                                "study_ends_at": db.to_utc_iso(study_ends),
+                                "grace_ends_at": db.to_utc_iso(grace_ends),
+                                "server_time": db.to_utc_iso(current_time),
+                            }
+                        )
+                    continue
+
+                # 2. Active Break -> 1-min warning & auto-kick if break ends without sitting back down
+                if player.on_break and player.break_ends_at is not None:
+                    break_ends = db.ensure_utc(player.break_ends_at) or current_time
+                    if current_time >= break_ends:
+                        ws_kick, stood_ev, left_ev = await self._kick_player_locked(
+                            cid,
+                            "BREAK_EXPIRED",
+                            "Mola süren bittiği halde masaya oturmadığın için EKOL'den çıkarıldın.",
+                            current_time,
+                        )
+                        if stood_ev is not None:
+                            stood_events.append(stood_ev)
+                        left_events.append(left_ev)
+                        if ws_kick is not None:
+                            kicks_to_deliver.append(
+                                (
+                                    ws_kick,
+                                    {
+                                        "type": "kicked",
+                                        "code": "BREAK_EXPIRED",
+                                        "message": "Mola süren bittiği halde masaya oturmadığın için EKOL'den çıkarıldın.",
+                                    },
+                                )
+                            )
+                        continue
+
+                    rem_break = (break_ends - current_time).total_seconds()
+                    if rem_break <= BREAK_WARNING_SECONDS and not player.break_warned_1min:
+                        player.break_warned_1min = True
+                        ws_target = self.sockets.get(cid)
+                        if ws_target is not None:
+                            personal_notices.append(
+                                (
+                                    ws_target,
+                                    {
+                                        "type": "break_warning",
+                                        "message": "Molan bitmek üzere! Masaya oturmayı unutma.",
+                                        "break_ends_at": db.to_utc_iso(break_ends),
+                                    },
+                                )
+                            )
+                    continue
+
+                # 3. Remove disconnected walking/free-roam players after 12s
                 if (
                     not player.connected
                     and not player.is_studying
+                    and not player.on_break
                     and player.disconnected_at is not None
                     and (current_time - player.disconnected_at).total_seconds()
                     >= GHOST_WALK_TIMEOUT_SECONDS
@@ -1561,7 +1958,46 @@ class ConnectionManager:
                             "counts": self.get_counts(),
                         }
                     )
+                    continue
 
+                # 4. Kick idle free-roam players after 15 minutes of zero activity
+                if (
+                    not player.is_studying
+                    and not player.on_break
+                    and not player.is_eating
+                    and player.game_id is None
+                    and (current_time - player.last_activity_at).total_seconds()
+                    >= IDLE_FREE_ROAM_TIMEOUT_SECONDS
+                ):
+                    ws_kick, stood_ev, left_ev = await self._kick_player_locked(
+                        cid,
+                        "IDLE_TIMEOUT",
+                        "15 dakika boyunca hareketsiz kaldığın için EKOL'den çıkarıldın.",
+                        current_time,
+                    )
+                    if stood_ev is not None:
+                        stood_events.append(stood_ev)
+                    left_events.append(left_ev)
+                    if ws_kick is not None:
+                        kicks_to_deliver.append(
+                            (
+                                ws_kick,
+                                {
+                                    "type": "kicked",
+                                    "code": "IDLE_TIMEOUT",
+                                    "message": "15 dakika boyunca hareketsiz kaldığın için EKOL'den çıkarıldın.",
+                                },
+                            )
+                        )
+
+        for ws_target, payload in personal_notices:
+            await self.send_personal(ws_target, payload)
+        for ev in broadcast_events:
+            await self.broadcast(ev)
+        for ws_kick, payload in kicks_to_deliver:
+            await self.send_personal(ws_kick, payload)
+            with contextlib.suppress(Exception):
+                await ws_kick.close(code=4001, reason="Oturum süresi doldu.")
         for ev in stood_events:
             await self.broadcast(ev)
         for ev in left_events:

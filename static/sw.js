@@ -1,23 +1,24 @@
 /* EKOL Service Worker: app shell cache + "EKOL'desiniz" study notification */
 
-const CACHE_NAME = "ekol-shell-v9";
+const CACHE_NAME = "ekol-shell-v11";
 const APP_SHELL = [
   "/",
   "/manifest.json",
-  "/static/css/style.css?v=9",
-  "/static/js/map_data.js?v=9",
-  "/static/js/sprites.js?v=9",
-  "/static/js/renderer.js?v=9",
-  "/static/js/input.js?v=9",
-  "/static/js/network.js?v=9",
-  "/static/js/radio.js?v=9",
-  "/static/js/app.js?v=9",
+  "/static/css/style.css?v=11",
+  "/static/js/map_data.js?v=11",
+  "/static/js/sprites.js?v=11",
+  "/static/js/renderer.js?v=11",
+  "/static/js/input.js?v=11",
+  "/static/js/network.js?v=11",
+  "/static/js/radio.js?v=11",
+  "/static/js/app.js?v=11",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/icons/apple-touch-icon.png",
 ];
 
 const STUDY_NOTIFICATION_TAG = "ekol-study";
+const BREAK_WARNING_TAG = "ekol-break-warn";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -82,10 +83,42 @@ self.addEventListener("message", (event) => {
         data: { url: "/" },
       })
     );
+  } else if (data.type === "SHOW_BREAK_TIME_NOTIFICATION") {
+    event.waitUntil(
+      self.registration.showNotification("Mola zamanı!", {
+        body: "Çalışma süren doldu. 30 dakika içinde uygulamaya girip mola başlatmazsan EKOL'den çıkarılacaksın.",
+        tag: STUDY_NOTIFICATION_TAG,
+        renotify: true,
+        silent: false,
+        icon: "/static/icons/icon-192.png",
+        badge: "/static/icons/icon-192.png",
+        data: { url: "/" },
+      })
+    );
+  } else if (data.type === "SHOW_BREAK_WARNING_NOTIFICATION") {
+    event.waitUntil(
+      self.registration.showNotification("Molan bitmek üzere!", {
+        body: "Molan bitmek üzere! Masaya oturmayı unutma.",
+        tag: BREAK_WARNING_TAG,
+        renotify: true,
+        silent: false,
+        icon: "/static/icons/icon-192.png",
+        badge: "/static/icons/icon-192.png",
+        data: { url: "/" },
+      })
+    );
   } else if (data.type === "CLEAR_STUDY_NOTIFICATION") {
     event.waitUntil(
       self.registration
         .getNotifications({ tag: STUDY_NOTIFICATION_TAG })
+        .then((notifications) => {
+          notifications.forEach((n) => n.close());
+        })
+    );
+  } else if (data.type === "CLEAR_BREAK_NOTIFICATION") {
+    event.waitUntil(
+      self.registration
+        .getNotifications({ tag: BREAK_WARNING_TAG })
         .then((notifications) => {
           notifications.forEach((n) => n.close());
         })

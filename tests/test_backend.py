@@ -19,11 +19,14 @@ import db  # noqa: E402
 import game_state  # noqa: E402
 import main as ekol_main  # noqa: E402
 from game_state import (  # noqa: E402
+    BREAK_WARNING_SECONDS,
     GAME_TABLES,
     GHOST_WALK_TIMEOUT_SECONDS,
+    IDLE_FREE_ROAM_TIMEOUT_SECONDS,
     MAX_STUDY_SECONDS,
     MENU_ITEMS,
     SEATS,
+    STUDY_GRACE_SECONDS,
     GameMatchState,
 )
 
@@ -37,6 +40,7 @@ def test_client(tmp_path: Path):
     ekol_main.manager.sockets.clear()
     ekol_main.manager.dirty_positions.clear()
     ekol_main.manager._eating_tasks.clear()
+    ekol_main.manager.pending_kick_notices.clear()
     ekol_main.manager.game_matches = {
         gid: GameMatchState(game_id=gid) for gid in GAME_TABLES
     }
@@ -188,8 +192,8 @@ def test_seated_player_survives_phone_lock_disconnect_and_restores(test_client: 
     assert "studier-1" not in ekol_main.manager.players
 
 
-def test_ghost_walker_cleanup_and_8h_timeout(test_client: TestClient):
-    """Verify 15s cleanup for disconnected walkers and 8h safety cap for seated studiers."""
+def test_ghost_walker_cleanup_and_grace_timeout(test_client: TestClient):
+    """Verify 12s cleanup for disconnected walkers and 2h max study + 30m grace auto-kick."""
     with test_client.websocket_connect("/ws") as ws_w:
         ws_w.send_json(
             {"type": "join", "client_id": "walker-1", "nickname": "Ece", "avatar_type": "female"}
@@ -201,28 +205,47 @@ def test_ghost_walker_cleanup_and_8h_timeout(test_client: TestClient):
             {"type": "join", "client_id": "sleeper-1", "nickname": "Can", "avatar_type": "male"}
         )
         ws_s.receive_json()
-        ws_s.send_json({"type": "sit", "seat_id": "t02_br"})
+        ws_s.send_json({"type": "sit", "seat_id": "t02_br", "duration_minutes": 120})
         ws_s.receive_json()
 
     assert "walker-1" in ekol_main.manager.players
     assert "sleeper-1" in ekol_main.manager.players
 
-    # Advance clock past 15s -> walker-1 removed, sleeper-1 still seated
+    # Advance clock past 12s -> walker-1 removed, sleeper-1 still seated
     future_16s = db.utc_now() + timedelta(seconds=GHOST_WALK_TIMEOUT_SECONDS + 2)
     asyncio.run(ekol_main.manager.run_cleanup_tick(now=future_16s))
     assert "walker-1" not in ekol_main.manager.players
     assert "sleeper-1" in ekol_main.manager.players
     assert ekol_main.manager.players["sleeper-1"].is_studying is True
 
-    # Advance clock past 8h -> sleeper-1 auto-stood with 28800s logged, then removed after 15s
-    future_8h = db.utc_now() + timedelta(seconds=MAX_STUDY_SECONDS + 5)
-    asyncio.run(ekol_main.manager.run_cleanup_tick(now=future_8h))
-    assert ekol_main.manager.players["sleeper-1"].is_studying is False
-    assert ekol_main.manager.players["sleeper-1"].total_study_seconds == MAX_STUDY_SECONDS
+    # Advance clock past 2h -> sleeper-1 enters 30m grace window (seat still held)
+    future_2h = db.utc_now() + timedelta(seconds=MAX_STUDY_SECONDS + 5)
+    asyncio.run(ekol_main.manager.run_cleanup_tick(now=future_2h))
+    assert ekol_main.manager.players["sleeper-1"].is_studying is True
+    assert ekol_main.manager.players["sleeper-1"].in_study_grace is True
 
-    future_8h_plus = future_8h + timedelta(seconds=GHOST_WALK_TIMEOUT_SECONDS + 2)
-    asyncio.run(ekol_main.manager.run_cleanup_tick(now=future_8h_plus))
+    # Advance clock past 2h + 30m grace -> sleeper-1 kicked, seat freed, 7200s logged
+    future_grace_expired = future_2h + timedelta(seconds=STUDY_GRACE_SECONDS + 5)
+    asyncio.run(ekol_main.manager.run_cleanup_tick(now=future_grace_expired))
     assert "sleeper-1" not in ekol_main.manager.players
+    assert "sleeper-1" in ekol_main.manager.pending_kick_notices
+    assert ekol_main.manager.pending_kick_notices["sleeper-1"]["code"] == "GRACE_EXPIRED"
+
+    # Reconnect with auto_reconnect=True receives pending kick reason
+    with test_client.websocket_connect("/ws") as ws_re:
+        ws_re.send_json(
+            {
+                "type": "join",
+                "client_id": "sleeper-1",
+                "nickname": "Can",
+                "avatar_type": "male",
+                "auto_reconnect": True,
+            }
+        )
+        kicked_msg = ws_re.receive_json()
+        assert kicked_msg["type"] == "kicked"
+        assert kicked_msg["code"] == "GRACE_EXPIRED"
+        assert "30 dakika" in kicked_msg["message"]
 
 
 def test_dense_seat_catalog_and_game_tables():
@@ -591,3 +614,142 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
         ws2.receive_json()
         assert solo_end["type"] == "game_match_ended"
         assert solo_end["message"] == "Ceren kazandı!"
+
+
+def test_study_break_clamping_and_dual_accessories(test_client: TestClient):
+    """Verify duration clamping ([5,120] study, [1,30] break) & simultaneous Kurdele+Kravat."""
+    with test_client.websocket_connect("/ws") as ws1, test_client.websocket_connect("/ws") as ws2:
+        ws1.send_json(
+            {
+                "type": "join",
+                "client_id": "dual-1",
+                "nickname": "Duru",
+                "avatar_type": "nonbinary",
+                "has_ribbon": True,
+                "has_tie": True,
+            }
+        )
+        room1 = ws1.receive_json()
+        me1 = room1["players"][0]
+        assert me1["has_ribbon"] is True
+        assert me1["has_tie"] is True
+        assert me1["accessories"] == ["kurdele", "kravat"]
+
+        ws2.send_json(
+            {"type": "join", "client_id": "dual-2", "nickname": "Arda", "avatar_type": "male"}
+        )
+        room2 = ws2.receive_json()
+        duru = next(p for p in room2["players"] if p["client_id"] == "dual-1")
+        assert duru["has_ribbon"] is True
+        assert duru["has_tie"] is True
+        ws1.receive_json()  # player_joined
+
+        # Verify REST returns dual accessory fields
+        r_user = test_client.get("/api/user/dual-1")
+        assert r_user.status_code == 200
+        assert r_user.json()["has_ribbon"] is True
+        assert r_user.json()["has_tie"] is True
+        assert r_user.json()["accessories"] == ["kurdele", "kravat"]
+
+        # Study duration clamped: 2 -> 5 min
+        ws1.send_json({"type": "sit", "seat_id": "t04_tl", "duration_minutes": 2})
+        sat_low = ws1.receive_json()
+        ws2.receive_json()
+        assert sat_low["duration_minutes"] == 5
+
+        # Break duration clamped: 99 -> 30 min
+        ws1.send_json({"type": "start_break", "break_minutes": 99})
+        brk_high = ws1.receive_json()
+        ws2.receive_json()
+        assert brk_high["type"] == "player_break_started"
+        assert brk_high["break_minutes"] == 30
+
+        # Study duration clamped: 999 -> 120 min (and clears active break)
+        ws1.send_json({"type": "sit", "seat_id": "t04_tr", "duration_minutes": 999})
+        sat_high = ws1.receive_json()
+        ws2.receive_json()
+        assert sat_high["duration_minutes"] == 120
+        assert ekol_main.manager.players["dual-1"].on_break is False
+
+        # Break duration clamped: 0 -> 1 min
+        ws1.send_json({"type": "start_break", "break_minutes": 0})
+        brk_low = ws1.receive_json()
+        ws2.receive_json()
+        assert brk_low["break_minutes"] == 1
+
+
+def test_break_warning_expiry_autokick_and_idle_cleanup(test_client: TestClient):
+    """Verify break 1m warning, break expiry kick, grace expiry kick, and 15m idle kick."""
+    with (
+        test_client.websocket_connect("/ws") as ws_grace,
+        test_client.websocket_connect("/ws") as ws_brk,
+        test_client.websocket_connect("/ws") as ws_idle,
+    ):
+        ws_grace.send_json(
+            {"type": "join", "client_id": "g-1", "nickname": "Ekin", "avatar_type": "female"}
+        )
+        ws_grace.receive_json()
+
+        ws_brk.send_json(
+            {"type": "join", "client_id": "b-1", "nickname": "Tuna", "avatar_type": "male"}
+        )
+        ws_brk.receive_json()
+        ws_grace.receive_json()
+
+        ws_idle.send_json(
+            {"type": "join", "client_id": "i-1", "nickname": "Nehir", "avatar_type": "nonbinary"}
+        )
+        ws_idle.receive_json()
+        ws_grace.receive_json()
+        ws_brk.receive_json()
+
+        # g-1 sits for 10 min; b-1 sits for 5 min then immediately starts 5-min break
+        ws_grace.send_json({"type": "sit", "seat_id": "t06_tl", "duration_minutes": 10})
+        for ws in (ws_grace, ws_brk, ws_idle):
+            ws.receive_json()
+
+        ws_brk.send_json({"type": "sit", "seat_id": "t06_tr", "duration_minutes": 5})
+        for ws in (ws_grace, ws_brk, ws_idle):
+            ws.receive_json()
+
+        ws_brk.send_json({"type": "start_break", "break_minutes": 5})
+        for ws in (ws_grace, ws_brk, ws_idle):
+            msg = ws.receive_json()
+            assert msg["type"] == "player_break_started"
+        assert ekol_main.manager.players["b-1"].seat_id is None  # freed chair
+
+        # Advance +4m10s -> b-1 receives 1-min break warning
+        t_warn = db.utc_now() + timedelta(minutes=4, seconds=60 - BREAK_WARNING_SECONDS + 10)
+        asyncio.run(ekol_main.manager.run_cleanup_tick(now=t_warn))
+        warn_msg = ws_brk.receive_json()
+        assert warn_msg["type"] == "break_warning"
+        assert "oturmayı unutma" in warn_msg["message"]
+
+        # Advance +5m10s -> b-1 kicked with BREAK_EXPIRED
+        t_brk_exp = db.utc_now() + timedelta(minutes=5, seconds=10)
+        asyncio.run(ekol_main.manager.run_cleanup_tick(now=t_brk_exp))
+        kicked_brk = ws_brk.receive_json()
+        assert kicked_brk["type"] == "kicked"
+        assert kicked_brk["code"] == "BREAK_EXPIRED"
+        assert "b-1" not in ekol_main.manager.players
+        ws_grace.receive_json()  # player_left for b-1
+        ws_idle.receive_json()
+
+        # Advance +15m10s -> i-1 kicked with IDLE_TIMEOUT; g-1 receives study_time_up
+        t_idle = db.utc_now() + timedelta(seconds=IDLE_FREE_ROAM_TIMEOUT_SECONDS + 10)
+        asyncio.run(ekol_main.manager.run_cleanup_tick(now=t_idle))
+        # g-1 receives study_time_up and player_left for i-1
+        g_msgs = [ws_grace.receive_json(), ws_grace.receive_json()]
+        assert any(m["type"] == "study_time_up" and m["client_id"] == "g-1" for m in g_msgs)
+        assert any(m["type"] == "player_left" and m["client_id"] == "i-1" for m in g_msgs)
+        kicked_idle = ws_idle.receive_json()
+        assert kicked_idle["type"] == "kicked"
+        assert kicked_idle["code"] == "IDLE_TIMEOUT"
+
+        # Advance +41m (> 10m study + 30m grace) -> g-1 kicked with GRACE_EXPIRED
+        t_grace_exp = db.utc_now() + timedelta(minutes=41)
+        asyncio.run(ekol_main.manager.run_cleanup_tick(now=t_grace_exp))
+        kicked_grace = ws_grace.receive_json()
+        assert kicked_grace["type"] == "kicked"
+        assert kicked_grace["code"] == "GRACE_EXPIRED"
+        assert "g-1" not in ekol_main.manager.players

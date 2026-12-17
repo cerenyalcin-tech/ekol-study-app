@@ -82,8 +82,30 @@
     },
   };
 
+  function normalizeAccessoryKey(hasRibbon, hasTie, legacyAccessory = "none") {
+    let ribbon = Boolean(hasRibbon);
+    let tie = Boolean(hasTie);
+    if (!ribbon && !tie && legacyAccessory) {
+      const s = String(legacyAccessory).toLowerCase();
+      if (s.includes("ribbon") || s.includes("kurdele")) ribbon = true;
+      if (s.includes("tie") || s.includes("kravat")) tie = true;
+      if (s === "both") {
+        ribbon = true;
+        tie = true;
+      }
+    }
+    if (ribbon && tie) return "ribbon,tie";
+    if (ribbon) return "ribbon";
+    if (tie) return "tie";
+    return "none";
+  }
+
   function drawAccessory(ctx, accessory, dir, yOff) {
-    if (accessory === "ribbon") {
+    const acc = String(accessory || "none").toLowerCase();
+    const showRibbon = acc.includes("ribbon") || acc.includes("kurdele") || acc === "both";
+    const showTie = acc.includes("tie") || acc.includes("kravat") || acc === "both";
+
+    if (showRibbon) {
       // Cute pixel bow/ribbon on the head (available for all 3 characters)
       if (dir === "down") {
         px(ctx, 13, 1 + yOff, 6, 3, "#781d34");
@@ -104,8 +126,9 @@
         px(ctx, 11, 2 + yOff, 2, 2, "#e84c70");
         px(ctx, 8, 2 + yOff, 2, 2, "#ff8aa5");
       }
-    } else if (accessory === "tie") {
-      // Crisp pixel tie on chest (available for all 3 characters)
+    }
+    if (showTie) {
+      // Crisp pixel tie on chest (available for all 3 characters, combinable with ribbon)
       if (dir === "down") {
         px(ctx, 9, 14 + yOff, 6, 2, "#f4efe6");
         px(ctx, 11, 15 + yOff, 2, 5, "#9c2230");
@@ -1077,7 +1100,7 @@
   function createSpriteSheet() {
     const avatars = {};
     const avatarTypes = ["female", "male", "nonbinary"];
-    const accessories = ["none", "ribbon", "tie"];
+    const accessories = ["none", "ribbon", "tie", "ribbon,tie"];
     const dirs = ["down", "up", "left", "right"];
 
     for (const type of avatarTypes) {
@@ -1152,8 +1175,9 @@
     const ctx = targetCanvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+    const key = normalizeAccessoryKey(false, false, accessory);
     const typePack = SHEET.avatars[avatarType] || SHEET.avatars.female;
-    const pack = typePack[accessory] || typePack.none;
+    const pack = typePack[key] || typePack.none;
     const sprite = pack.down.walk[frame % 3];
     ctx.drawImage(sprite, 0, 0, targetCanvas.width, targetCanvas.height);
   }
@@ -1161,5 +1185,6 @@
   window.EkolSprites = {
     SHEET,
     drawAvatarPreview,
+    normalizeAccessoryKey,
   };
 })();

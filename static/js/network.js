@@ -12,6 +12,7 @@
       this.reconnectTimer = null;
       this.heartbeatTimer = null;
       this.pongWatchdog = null;
+      this.hasJoinedOnce = false;
 
       this.serverOffsetMs = 0;
       this.lastMoveSentAt = 0;
@@ -53,6 +54,7 @@
       this.profile = { ...profile };
       this.intentionalClose = false;
       this.reconnectAttempts = 0;
+      this.hasJoinedOnce = false;
       this._connectNow();
     }
 
@@ -83,7 +85,13 @@
           client_id: this.profile.client_id,
           nickname: this.profile.nickname,
           avatar_type: this.profile.avatar_type,
-          accessory: this.profile.accessory || "none",
+          has_ribbon: Boolean(this.profile.has_ribbon),
+          has_tie: Boolean(this.profile.has_tie),
+          accessories: [
+            ...(this.profile.has_ribbon ? ["kurdele"] : []),
+            ...(this.profile.has_tie ? ["kravat"] : []),
+          ],
+          auto_reconnect: this.hasJoinedOnce,
         });
         this._startHeartbeat();
       };
@@ -110,6 +118,7 @@
           return;
         }
         if (msg.type === "room_state") {
+          this.hasJoinedOnce = true;
           if (this.handlers.onMessage) {
             this.handlers.onMessage(msg);
           }
@@ -132,8 +141,8 @@
           this.handlers.onStatus(this.intentionalClose ? "closed" : "reconnecting");
         }
         if (!this.intentionalClose && this.profile) {
-          // Do not spin reconnect loops if superseded by another tab or while hidden
-          if ((event && event.code === 4000) || document.hidden) {
+          // Do not spin reconnect loops if superseded, kicked, or while hidden
+          if ((event && (event.code === 4000 || event.code === 4001)) || document.hidden) {
             return;
           }
           this._scheduleReconnect();
@@ -221,8 +230,20 @@
       return false;
     }
 
-    sendSit(seatId, actionSeq = null) {
-      return this._sendOrQueue({ type: "sit", seat_id: seatId, action_seq: actionSeq });
+    sendSit(seatId, actionSeq = null, durationMinutes = null) {
+      const payload = { type: "sit", seat_id: seatId, action_seq: actionSeq };
+      if (durationMinutes !== null && durationMinutes !== undefined) {
+        payload.duration_minutes = durationMinutes;
+      }
+      return this._sendOrQueue(payload);
+    }
+
+    sendStartBreak(breakMinutes, actionSeq = null) {
+      return this._sendOrQueue({
+        type: "start_break",
+        break_minutes: breakMinutes,
+        action_seq: actionSeq,
+      });
     }
 
     sendStand(actionSeq = null) {
@@ -253,17 +274,25 @@
       return this._sendOrQueue({ type: "pay_food", item });
     }
 
-    sendProfileUpdate(nickname, avatarType, accessory = "none") {
+    sendProfileUpdate(nickname, avatarType, hasRibbon = false, hasTie = false) {
+      const accessories = [
+        ...(hasRibbon ? ["kurdele"] : []),
+        ...(hasTie ? ["kravat"] : []),
+      ];
       if (this.profile) {
         this.profile.nickname = nickname;
         this.profile.avatar_type = avatarType;
-        this.profile.accessory = accessory;
+        this.profile.has_ribbon = Boolean(hasRibbon);
+        this.profile.has_tie = Boolean(hasTie);
+        this.profile.accessories = accessories;
       }
       return this._sendRaw({
         type: "profile_update",
         nickname,
         avatar_type: avatarType,
-        accessory,
+        has_ribbon: Boolean(hasRibbon),
+        has_tie: Boolean(hasTie),
+        accessories,
       });
     }
 

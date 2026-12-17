@@ -124,6 +124,12 @@ class ActiveSession(Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+    study_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    grace_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_studying: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -168,6 +174,18 @@ async def init_db() -> None:
                     "accessory VARCHAR(16) NOT NULL DEFAULT 'none'"
                 )
             )
+            await conn.execute(
+                text(
+                    "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS "
+                    "study_ends_at TIMESTAMPTZ"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS "
+                    "grace_ends_at TIMESTAMPTZ"
+                )
+            )
         else:
             cols_result = await conn.execute(text("PRAGMA table_info(users)"))
             col_names = {row[1] for row in cols_result.fetchall()}
@@ -177,4 +195,14 @@ async def init_db() -> None:
                         "ALTER TABLE users ADD COLUMN "
                         "accessory VARCHAR(16) NOT NULL DEFAULT 'none'"
                     )
+                )
+            as_cols_result = await conn.execute(text("PRAGMA table_info(active_sessions)"))
+            as_col_names = {row[1] for row in as_cols_result.fetchall()}
+            if "study_ends_at" not in as_col_names:
+                await conn.execute(
+                    text("ALTER TABLE active_sessions ADD COLUMN study_ends_at DATETIME")
+                )
+            if "grace_ends_at" not in as_col_names:
+                await conn.execute(
+                    text("ALTER TABLE active_sessions ADD COLUMN grace_ends_at DATETIME")
                 )

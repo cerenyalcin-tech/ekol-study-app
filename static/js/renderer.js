@@ -456,7 +456,15 @@
               if (gt.kind === "foosball") {
                 this._drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, Boolean(fxBoost));
               } else {
-                this._drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, Boolean(fxBoost));
+                this._drawAnimatedBilliardsOverlay(
+                  ctx,
+                  tx,
+                  ty,
+                  timeSec,
+                  Boolean(fxBoost),
+                  match,
+                  serverNowMs || Date.now()
+                );
               }
             }
           },
@@ -632,8 +640,8 @@
       ctx.fillRect(bx, by, 3, 3);
     }
 
-    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, boosted) {
-      // Repaint green felt & animate colorful billiard balls rolling/colliding smoothly
+    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, boosted, match, serverNowMs) {
+      // Repaint green felt & animate rolling balls + final 3s pocketing finale
       ctx.fillStyle = "#1d6e43";
       ctx.fillRect(tx + 12, ty + 10, 104, 38);
       ctx.fillStyle = "#258753";
@@ -652,27 +660,69 @@
         ctx.fillRect(tx + pxX + 1, ty + pxY + 1, 4, 4);
       }
 
-      const speed = boosted ? 5.2 : 2.1;
+      let remSec = 10;
+      if (match && match.active && match.ends_at) {
+        const endsMs = Date.parse(match.ends_at);
+        if (!Number.isNaN(endsMs)) {
+          remSec = Math.max(0, (endsMs - serverNowMs) / 1000);
+        }
+      }
+      const inFinale = Boolean(match && match.active && remSec <= 3.0);
+      const finaleProgress = inFinale ? Math.max(0, Math.min(1, (3.0 - remSec) / 3.0)) : 0;
+
+      const speed = boosted && !inFinale ? 5.2 : 2.1;
       const balls = [
-        { col: "#f9f8f4", fx: 1.7, fy: 2.3, px: 0.4, py: 1.2 },
-        { col: "#e8c038", fx: 2.1, fy: 1.6, px: 1.5, py: 0.3 },
-        { col: "#d63b34", fx: 1.4, fy: 2.5, px: 2.7, py: 2.1 },
-        { col: "#2d6ad6", fx: 2.4, fy: 1.9, px: 3.4, py: 0.9 },
-        { col: "#6d42a8", fx: 1.9, fy: 2.2, px: 4.1, py: 3.0 },
-        { col: "#1e1f24", fx: 1.6, fy: 1.4, px: 5.0, py: 1.8 },
-        { col: "#e87835", fx: 2.3, fy: 2.7, px: 0.9, py: 4.2 },
+        { col: "#f9f8f4", fx: 1.7, fy: 2.3, px: 0.4, py: 1.2, pocket: 5, winStart: 0.68, winEnd: 0.96 },
+        { col: "#e8c038", fx: 2.1, fy: 1.6, px: 1.5, py: 0.3, pocket: 0, winStart: 0.00, winEnd: 0.34 },
+        { col: "#d63b34", fx: 1.4, fy: 2.5, px: 2.7, py: 2.1, pocket: 2, winStart: 0.11, winEnd: 0.45 },
+        { col: "#2d6ad6", fx: 2.4, fy: 1.9, px: 3.4, py: 0.9, pocket: 4, winStart: 0.23, winEnd: 0.57 },
+        { col: "#6d42a8", fx: 1.9, fy: 2.2, px: 4.1, py: 3.0, pocket: 1, winStart: 0.35, winEnd: 0.69 },
+        { col: "#1e1f24", fx: 1.6, fy: 1.4, px: 5.0, py: 1.8, pocket: 3, winStart: 0.47, winEnd: 0.81 },
+        { col: "#e87835", fx: 2.3, fy: 2.7, px: 0.9, py: 4.2, pocket: 2, winStart: 0.58, winEnd: 0.90 },
       ];
+
+      const freezeTime = inFinale ? Math.max(0, timeSec - (3.0 - remSec)) : timeSec;
+
       for (const b of balls) {
-        const nx = (Math.sin(timeSec * speed * b.fx + b.px) + 1) * 0.5;
-        const ny = (Math.cos(timeSec * speed * b.fy + b.py) + 1) * 0.5;
-        const bx = tx + 18 + Math.round(nx * 88);
-        const by = ty + 14 + Math.round(ny * 26);
+        if (inFinale && finaleProgress >= b.winEnd) {
+          // Briefly show a subtle pocket drop glint right after sinking
+          if (finaleProgress < b.winEnd + 0.08) {
+            const pk = pockets[b.pocket];
+            ctx.fillStyle = "rgba(255, 240, 170, 0.75)";
+            ctx.fillRect(tx + pk[0] + 1, ty + pk[1] + 1, 4, 4);
+          }
+          continue;
+        }
+
+        const tRoll = inFinale && finaleProgress >= b.winStart ? freezeTime + b.winStart * 3.0 : timeSec;
+        const nx = (Math.sin(tRoll * speed * b.fx + b.px) + 1) * 0.5;
+        const ny = (Math.cos(tRoll * speed * b.fy + b.py) + 1) * 0.5;
+        let bx = tx + 18 + nx * 88;
+        let by = ty + 14 + ny * 26;
+        let size = 4;
+
+        if (inFinale && finaleProgress >= b.winStart) {
+          const u = Math.max(0, Math.min(1, (finaleProgress - b.winStart) / (b.winEnd - b.winStart)));
+          const ease = u * u;
+          const pk = pockets[b.pocket];
+          const targetX = tx + pk[0] + 1.5;
+          const targetY = ty + pk[1] + 1.5;
+          bx = bx + (targetX - bx) * ease;
+          by = by + (targetY - by) * ease;
+          if (u > 0.72) size = 2;
+          else if (u > 0.45) size = 3;
+        }
+
+        const rx = Math.round(bx);
+        const ry = Math.round(by);
         ctx.fillStyle = "#164f30";
-        ctx.fillRect(bx, by + 1, 4, 4);
+        ctx.fillRect(rx, ry + 1, size, size);
         ctx.fillStyle = b.col;
-        ctx.fillRect(bx, by, 4, 4);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(bx + 1, by, 1, 1);
+        ctx.fillRect(rx, ry, size, size);
+        if (size >= 3) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(rx + 1, ry, 1, 1);
+        }
       }
     }
 
@@ -726,7 +776,8 @@
 
     _drawPlayerSprite(ctx, p, timeSec) {
       const typePack = Sprites.SHEET.avatars[p.avatar_type] || Sprites.SHEET.avatars.female;
-      const accPack = typePack[p.accessory || "none"] || typePack.none;
+      const accKey = Sprites.normalizeAccessoryKey(p.has_ribbon, p.has_tie, p.accessory);
+      const accPack = typePack[accKey] || typePack.none;
       const dirPack = accPack[p.dir] || accPack.down;
       let sprite;
 
@@ -784,7 +835,7 @@
       ctx.textAlign = "left";
 
       const textW = ctx.measureText(label).width;
-      const extraLeft = p.is_studying || p.is_eating ? 10 : 0;
+      const extraLeft = p.is_studying || p.is_eating || p.on_break ? 10 : 0;
       const padX = 5;
       const boxW = Math.ceil(textW + extraLeft + padX * 2);
       const boxH = 13;
@@ -800,6 +851,8 @@
         ? "#5ad17a"
         : p.is_eating
         ? "#f4c24c"
+        : p.on_break
+        ? "#5ecbff"
         : "rgba(255,255,255,0.28)";
       ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
@@ -815,6 +868,10 @@
         const pulse = 0.7 + 0.3 * Math.sin(timeSec * 5);
         ctx.fillStyle = `rgba(247, 198, 74, ${pulse.toFixed(2)})`;
         ctx.fillRect(bx + 4, by + 4, 5, 4);
+      } else if (p.on_break) {
+        const pulse = 0.7 + 0.3 * Math.sin(timeSec * 3.5);
+        ctx.fillStyle = `rgba(94, 203, 255, ${pulse.toFixed(2)})`;
+        ctx.fillRect(bx + 4, by + 4, 4, 4);
       }
 
       ctx.fillStyle = isSelf ? "#ffe8c2" : "#f5f2ed";

@@ -13,7 +13,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import db
-from game_state import NICKNAME_TAKEN_MESSAGE, ConnectionManager, sanitize_nickname
+from game_state import (
+    NICKNAME_TAKEN_MESSAGE,
+    ConnectionManager,
+    accessories_list,
+    parse_accessories,
+    sanitize_nickname,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -128,17 +134,25 @@ async def get_user_profile(client_id: str) -> JSONResponse:
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
         active = await session.get(db.ActiveSession, clean_id)
 
+    has_ribbon, has_tie = parse_accessories(
+        {"accessory": getattr(user, "accessory", "none")}
+    )
     return JSONResponse(
         {
             "client_id": user.client_id,
             "nickname": user.nickname,
             "avatar_type": user.avatar_type,
             "accessory": getattr(user, "accessory", "none"),
+            "has_ribbon": has_ribbon,
+            "has_tie": has_tie,
+            "accessories": accessories_list(has_ribbon, has_tie),
             "total_study_seconds": user.total_study_seconds,
             "active_session": (
                 {
                     "seat_id": active.seat_id,
                     "started_at": db.to_utc_iso(active.started_at),
+                    "study_ends_at": db.to_utc_iso(getattr(active, "study_ends_at", None)),
+                    "grace_ends_at": db.to_utc_iso(getattr(active, "grace_ends_at", None)),
                     "is_studying": active.is_studying,
                 }
                 if active is not None
@@ -197,6 +211,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.handle_sit(websocket, client_id, data)
             elif msg_type == "stand":
                 await manager.handle_stand(client_id, data)
+            elif msg_type == "start_break":
+                await manager.handle_start_break(websocket, client_id, data)
             elif msg_type in ("play", "join_game"):
                 await manager.handle_play(websocket, client_id, data)
             elif msg_type == "leave_game":
