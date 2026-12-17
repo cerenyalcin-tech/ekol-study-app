@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import db
-from game_state import ConnectionManager
+from game_state import NICKNAME_TAKEN_MESSAGE, ConnectionManager, sanitize_nickname
 
 logging.basicConfig(
     level=logging.INFO,
@@ -99,6 +99,22 @@ async def get_room_stats() -> JSONResponse:
     return JSONResponse(manager.get_counts())
 
 
+@app.get("/api/check-nickname")
+async def check_nickname(nickname: str = "", client_id: str = "") -> JSONResponse:
+    """Check whether a nickname is available (case-insensitive Turkish check)."""
+    clean_nick = sanitize_nickname(nickname)
+    clean_id = client_id.strip()[:64]
+    now = db.utc_now()
+    async with manager._lock:
+        taken = manager.is_nickname_taken_locked(clean_id, clean_nick, now)
+    if taken:
+        return JSONResponse(
+            status_code=409,
+            content={"code": "NICKNAME_TAKEN", "detail": NICKNAME_TAKEN_MESSAGE},
+        )
+    return JSONResponse({"available": True, "nickname": clean_nick})
+
+
 @app.get("/api/user/{client_id}")
 async def get_user_profile(client_id: str) -> JSONResponse:
     """Return persisted profile totals and active session if present."""
@@ -178,8 +194,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.handle_play(websocket, client_id, data)
             elif msg_type == "leave_game":
                 await manager.handle_leave_game(client_id, data)
-            elif msg_type == "profile_update":
-                await manager.handle_profile_update(client_id, data)
+            elif msg_type in ("profile_update", "update_profile"):
+                await manager.handle_profile_update(websocket, client_id, data)
             elif msg_type == "leave":
                 explicit_leave = True
                 await manager.handle_leave(client_id)

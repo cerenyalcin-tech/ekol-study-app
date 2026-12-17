@@ -26,9 +26,12 @@ VALID_AVATARS = frozenset({"female", "male", "nonbinary"})
 VALID_DIRS = frozenset({"up", "down", "left", "right"})
 
 POSITION_BROADCAST_INTERVAL = 0.08  # ~12.5 Hz
-CLEANUP_INTERVAL = 5.0
-GHOST_WALK_TIMEOUT_SECONDS = 15
+CLEANUP_INTERVAL = 3.0
+GHOST_WALK_TIMEOUT_SECONDS = 12
 MAX_STUDY_SECONDS = 8 * 3600  # 8-hour safety cap
+NICKNAME_TAKEN_MESSAGE = (
+    "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin."
+)
 
 
 @dataclass(frozen=True)
@@ -188,6 +191,12 @@ class PlayerState:
         }
 
 
+def normalize_nickname(raw: Any) -> str:
+    """Normalize nickname case-insensitively with Turkish I/ı and İ/i support."""
+    text = str(raw or "").strip()[:16]
+    return text.replace("İ", "i").replace("I", "ı").lower().casefold()
+
+
 def sanitize_nickname(raw: Any) -> str:
     """Clean and clamp nickname to 1..16 characters with a Turkish fallback."""
     text = str(raw or "").strip()
@@ -253,6 +262,32 @@ class ConnectionManager:
         online_count = len(self.players)
         studying_count = sum(1 for p in self.players.values() if p.is_studying)
         return {"online": online_count, "studying": studying_count}
+
+    def is_nickname_taken_locked(
+        self, client_id: str, nickname: str, now: datetime
+    ) -> bool:
+        """Return True if another active or seated player holds the normalized nickname."""
+        target = normalize_nickname(nickname)
+        if not target:
+            return False
+
+        for other_id in list(self.players.keys()):
+            other = self.players.get(other_id)
+            if other is None:
+                continue
+            if (
+                not other.connected
+                and not other.is_studying
+                and other.disconnected_at is not None
+                and (now - other.disconnected_at).total_seconds()
+                >= GHOST_WALK_TIMEOUT_SECONDS
+            ):
+                self.players.pop(other_id, None)
+                self.dirty_positions.discard(other_id)
+                continue
+            if other_id != client_id and normalize_nickname(other.nickname) == target:
+                return True
+        return False
 
     async def hydrate_from_db(self) -> None:
         """Load persisted seated study sessions on startup; expire sessions > 8 hours."""
@@ -339,6 +374,17 @@ class ConnectionManager:
 
         old_ws: WebSocket | None = None
         async with self._lock:
+            if self.is_nickname_taken_locked(client_id, nickname, now):
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "error",
+                        "code": "NICKNAME_TAKEN",
+                        "message": NICKNAME_TAKEN_MESSAGE,
+                    },
+                )
+                return None
+
             old_ws = self.sockets.get(client_id)
             self.sockets[client_id] = websocket
 
@@ -839,7 +885,9 @@ class ConnectionManager:
         if event is not None:
             await self.broadcast(event)
 
-    async def handle_profile_update(self, client_id: str, data: dict[str, Any]) -> None:
+    async def handle_profile_update(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any]
+    ) -> None:
         """Update player's nickname and avatar in memory and database."""
         nickname = sanitize_nickname(data.get("nickname"))
         avatar_type = sanitize_avatar(data.get("avatar_type"))
@@ -848,6 +896,16 @@ class ConnectionManager:
         async with self._lock:
             player = self.players.get(client_id)
             if player is None:
+                return
+            if self.is_nickname_taken_locked(client_id, nickname, now):
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "error",
+                        "code": "NICKNAME_TAKEN",
+                        "message": NICKNAME_TAKEN_MESSAGE,
+                    },
+                )
                 return
             player.nickname = nickname
             player.avatar_type = avatar_type

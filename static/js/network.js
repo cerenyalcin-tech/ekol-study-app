@@ -275,6 +275,22 @@
       }
     }
 
+    disconnectSilently() {
+      this.intentionalClose = true;
+      this._stopHeartbeat();
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      const ws = this.ws;
+      this.ws = null;
+      if (ws) {
+        try {
+          ws.close(1000, "İptal edildi.");
+        } catch (_) {}
+      }
+    }
+
     getServerNowMs() {
       return Date.now() + this.serverOffsetMs;
     }

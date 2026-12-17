@@ -89,6 +89,8 @@
   let inRoom = false;
   let hasInitializedLocalPos = false;
   let hasStoodUpThisVisit = false;
+  let pendingJoinProfile = null;
+  let pendingProfileModalUpdate = false;
   let lastSessionDuration = 0;
   const ACTION_COOLDOWN_MS = 400;
   let nearestSeat = null;
@@ -534,6 +536,18 @@
   function handleServerMessage(msg) {
     switch (msg.type) {
       case "room_state": {
+        if (pendingJoinProfile) {
+          localStorage.setItem(STORAGE_KEYS.NICKNAME, pendingJoinProfile.nickname);
+          localStorage.setItem(STORAGE_KEYS.AVATAR, pendingJoinProfile.avatar_type);
+          localPlayer.nickname = pendingJoinProfile.nickname;
+          localPlayer.avatar_type = pendingJoinProfile.avatar_type;
+          pendingJoinProfile = null;
+          inRoom = true;
+          welcomeModal.classList.add("hidden");
+          exitScreen.classList.add("hidden");
+          hud.classList.remove("hidden");
+          maybeShowIOSTip();
+        }
         remotePlayers.clear();
         const list = msg.players || [];
         const preserveInFlight =
@@ -695,7 +709,16 @@
         if (msg.client_id === clientId) {
           localPlayer.nickname = msg.nickname;
           localPlayer.avatar_type = msg.avatar_type;
+          localStorage.setItem(STORAGE_KEYS.NICKNAME, msg.nickname);
+          localStorage.setItem(STORAGE_KEYS.AVATAR, msg.avatar_type);
           refreshMiniAvatar();
+          if (pendingProfileModalUpdate) {
+            pendingProfileModalUpdate = false;
+            profileNicknameInput.classList.remove("is-invalid");
+            profileError.classList.add("hidden");
+            profileModal.classList.add("hidden");
+            showToast("Profil güncellendi!");
+          }
         } else {
           const rp = remotePlayers.get(msg.client_id);
           if (rp) {
@@ -818,13 +841,48 @@
       }
 
       case "error": {
+        if (msg.code === "NICKNAME_TAKEN") {
+          const errText =
+            msg.message ||
+            "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin.";
+          if (pendingProfileModalUpdate || !profileModal.classList.contains("hidden")) {
+            pendingProfileModalUpdate = false;
+            profileError.textContent = errText;
+            profileError.classList.remove("hidden");
+            profileNicknameInput.classList.add("is-invalid");
+            profileNicknameInput.focus();
+          } else {
+            const rejectedNick =
+              (pendingJoinProfile && pendingJoinProfile.nickname) ||
+              localPlayer.nickname ||
+              welcomeNicknameInput.value.trim();
+            pendingJoinProfile = null;
+            inRoom = false;
+            hasInitializedLocalPos = false;
+            network.disconnectSilently();
+            hud.classList.add("hidden");
+            exitScreen.classList.add("hidden");
+            welcomeNicknameInput.value = rejectedNick;
+            welcomeError.textContent = errText;
+            welcomeError.classList.remove("hidden");
+            welcomeNicknameInput.classList.add("is-invalid");
+            welcomeModal.classList.remove("hidden");
+            welcomeNicknameInput.focus();
+          }
+          break;
+        }
         showToast(msg.message || "Bir hata oluştu.");
         break;
       }
     }
   }
 
-  function enterRoom(profile) {
+  function enterRoom(profile, keepWelcomeOpen = false) {
+    if (keepWelcomeOpen) {
+      pendingJoinProfile = { ...profile };
+      network.connect(profile);
+      return;
+    }
     localPlayer.nickname = profile.nickname;
     localPlayer.avatar_type = profile.avatar_type;
     inRoom = true;
@@ -836,6 +894,16 @@
     network.connect(profile);
   }
 
+  welcomeNicknameInput.addEventListener("input", () => {
+    welcomeNicknameInput.classList.remove("is-invalid");
+    welcomeError.classList.add("hidden");
+  });
+
+  profileNicknameInput.addEventListener("input", () => {
+    profileNicknameInput.classList.remove("is-invalid");
+    profileError.classList.add("hidden");
+  });
+
   // Welcome Form
   welcomeForm.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -843,13 +911,13 @@
     if (!nick) {
       welcomeError.textContent = "Lütfen bir takma ad gir.";
       welcomeError.classList.remove("hidden");
+      welcomeNicknameInput.classList.add("is-invalid");
       return;
     }
+    welcomeNicknameInput.classList.remove("is-invalid");
     welcomeError.classList.add("hidden");
     const avatar = welcomeAvatarPicker.get();
-    localStorage.setItem(STORAGE_KEYS.NICKNAME, nick);
-    localStorage.setItem(STORAGE_KEYS.AVATAR, avatar);
-    enterRoom({ client_id: clientId, nickname: nick, avatar_type: avatar });
+    enterRoom({ client_id: clientId, nickname: nick, avatar_type: avatar }, true);
   });
 
   // Profile Edit Modal
@@ -859,11 +927,14 @@
     profileTotalStats.textContent = `Toplam Çalışma: ${formatTurkishDuration(
       localPlayer.total_study_seconds || 0
     )}`;
+    profileNicknameInput.classList.remove("is-invalid");
     profileError.classList.add("hidden");
     profileModal.classList.remove("hidden");
   });
 
   profileCancelBtn.addEventListener("click", () => {
+    pendingProfileModalUpdate = false;
+    profileNicknameInput.classList.remove("is-invalid");
     profileModal.classList.add("hidden");
   });
 
@@ -873,17 +944,14 @@
     if (!nick) {
       profileError.textContent = "Takma ad boş bırakılamaz.";
       profileError.classList.remove("hidden");
+      profileNicknameInput.classList.add("is-invalid");
       return;
     }
+    profileNicknameInput.classList.remove("is-invalid");
+    profileError.classList.add("hidden");
     const avatar = profileAvatarPicker.get();
-    localStorage.setItem(STORAGE_KEYS.NICKNAME, nick);
-    localStorage.setItem(STORAGE_KEYS.AVATAR, avatar);
-    localPlayer.nickname = nick;
-    localPlayer.avatar_type = avatar;
-    refreshMiniAvatar();
+    pendingProfileModalUpdate = true;
     network.sendProfileUpdate(nick, avatar);
-    profileModal.classList.add("hidden");
-    showToast("Profil güncellendi!");
   });
 
   // Main 60 FPS Game Loop

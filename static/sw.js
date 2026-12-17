@@ -1,17 +1,17 @@
 /* EKOL Service Worker: app shell cache + "EKOL'desiniz" study notification */
 
-const CACHE_NAME = "ekol-shell-v7";
+const CACHE_NAME = "ekol-shell-v8";
 const APP_SHELL = [
   "/",
   "/manifest.json",
-  "/static/css/style.css?v=7",
-  "/static/js/map_data.js?v=7",
-  "/static/js/sprites.js?v=7",
-  "/static/js/renderer.js?v=7",
-  "/static/js/input.js?v=7",
-  "/static/js/network.js?v=7",
-  "/static/js/radio.js?v=7",
-  "/static/js/app.js?v=7",
+  "/static/css/style.css?v=8",
+  "/static/js/map_data.js?v=8",
+  "/static/js/sprites.js?v=8",
+  "/static/js/renderer.js?v=8",
+  "/static/js/input.js?v=8",
+  "/static/js/network.js?v=8",
+  "/static/js/radio.js?v=8",
+  "/static/js/app.js?v=8",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/icons/apple-touch-icon.png",

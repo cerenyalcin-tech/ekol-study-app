@@ -326,3 +326,68 @@ def test_position_broadcast_excludes_sender(test_client: TestClient):
         ws1.send_json({"type": "ping"})
         reply = ws1.receive_json()
         assert reply["type"] == "pong"
+
+
+def test_unique_case_insensitive_nicknames(test_client: TestClient):
+    """Verify Turkish-aware case-insensitive unique nickname enforcement across join/rename/REST."""
+    with test_client.websocket_connect("/ws") as ws1:
+        ws1.send_json(
+            {"type": "join", "client_id": "nick-1", "nickname": "Ceren", "avatar_type": "female"}
+        )
+        room1 = ws1.receive_json()
+        assert room1["type"] == "room_state"
+
+        # REST check rejects CEREN for a different client_id, allows for same client_id
+        r_taken = test_client.get("/api/check-nickname", params={"nickname": "CEREN", "client_id": "nick-2"})
+        assert r_taken.status_code == 409
+        assert r_taken.json()["code"] == "NICKNAME_TAKEN"
+
+        r_self = test_client.get("/api/check-nickname", params={"nickname": "CEREN", "client_id": "nick-1"})
+        assert r_self.status_code == 200
+        assert r_self.json()["available"] is True
+
+        # Different client_id trying 'CEREN' or 'ceren' is rejected cleanly
+        with test_client.websocket_connect("/ws") as ws2:
+            ws2.send_json(
+                {"type": "join", "client_id": "nick-2", "nickname": "CEREN", "avatar_type": "male"}
+            )
+            err = ws2.receive_json()
+            assert err["type"] == "error"
+            assert err["code"] == "NICKNAME_TAKEN"
+            assert "kullanılıyor" in err["message"]
+            assert "nick-2" not in ekol_main.manager.players
+
+            # Joining with a distinct Turkish nickname 'İrem' succeeds
+            ws2.send_json(
+                {"type": "join", "client_id": "nick-2", "nickname": "İrem", "avatar_type": "nonbinary"}
+            )
+            room2 = ws2.receive_json()
+            assert room2["type"] == "room_state"
+            assert len(room2["players"]) == 2
+            ws1.receive_json()  # player_joined for nick-2
+
+            # Third client trying lowercase Turkish 'irem' is rejected
+            with test_client.websocket_connect("/ws") as ws3:
+                ws3.send_json(
+                    {"type": "join", "client_id": "nick-3", "nickname": "irem", "avatar_type": "male"}
+                )
+                err3 = ws3.receive_json()
+                assert err3["type"] == "error"
+                assert err3["code"] == "NICKNAME_TAKEN"
+
+            # Profile rename collision rejected without mutating original nickname
+            ws2.send_json(
+                {"type": "update_profile", "nickname": "cErEn", "avatar_type": "male"}
+            )
+            rename_err = ws2.receive_json()
+            assert rename_err["type"] == "error"
+            assert rename_err["code"] == "NICKNAME_TAKEN"
+            assert ekol_main.manager.players["nick-2"].nickname == "İrem"
+
+    # Same client_id reconnecting with 'Ceren' succeeds cleanly
+    with test_client.websocket_connect("/ws") as ws1_re:
+        ws1_re.send_json(
+            {"type": "join", "client_id": "nick-1", "nickname": "Ceren", "avatar_type": "female"}
+        )
+        state = ws1_re.receive_json()
+        assert state["type"] == "room_state"

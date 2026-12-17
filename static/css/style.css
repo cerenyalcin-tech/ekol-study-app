@@ -479,6 +479,11 @@ body {
   border-color: var(--ekol-orange);
 }
 
+.text-input.is-invalid {
+  border-color: #ff6b66;
+  box-shadow: 0 0 0 3px rgba(255, 107, 102, 0.25);
+}
+
 .avatar-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
