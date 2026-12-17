@@ -212,6 +212,7 @@ class GameMatchState:
 
     game_id: str
     kind: str = "billiards"
+    match_id: int = 0
     active: bool = False
     phase: str = "idle"
     started_at: datetime | None = None
@@ -476,6 +477,7 @@ class ConnectionManager:
             return {
                 "game_id": game_id,
                 "kind": gt.kind if gt else "billiards",
+                "match_id": 0,
                 "active": False,
                 "phase": "idle",
                 "ends_at": None,
@@ -531,6 +533,7 @@ class ConnectionManager:
         return {
             "game_id": game_id,
             "kind": match.kind,
+            "match_id": match.match_id,
             "active": match.active,
             "phase": match.phase,
             "ends_at": db.to_utc_iso(match.ends_at),
@@ -1464,6 +1467,7 @@ class ConnectionManager:
         if match is None:
             return
         self._cancel_match_task_locked(match)
+        match.match_id += 1
         match.active = True
         match.phase = "playing"
         match.started_at = now
@@ -1507,8 +1511,15 @@ class ConnectionManager:
 
         ball_id = match.remaining_balls.pop(0)
         pocket_index = random.randint(0, 5)
-        team = get_slot_team(gt, shooter.game_slot)
-        if team == "A":
+        shooter_team = get_slot_team(gt, shooter.game_slot)
+        participants = [p for p in self.players.values() if p.game_id == game_id]
+        has_team_a = any(get_slot_team(gt, p.game_slot) == "A" for p in participants)
+        has_team_b = any(get_slot_team(gt, p.game_slot) == "B" for p in participants)
+        if has_team_a and has_team_b:
+            scoring_team = random.choice(["A", "B"])
+        else:
+            scoring_team = shooter_team
+        if scoring_team == "A":
             match.score_a += 1
         else:
             match.score_b += 1
@@ -1520,7 +1531,8 @@ class ConnectionManager:
             "pocket_index": pocket_index,
             "shooter_id": shooter.client_id,
             "shooter_nickname": shooter.nickname,
-            "team": team,
+            "team": shooter_team,
+            "scoring_team": scoring_team,
             "auto": auto,
             "shot_at": db.to_utc_iso(now),
         }
@@ -1549,7 +1561,8 @@ class ConnectionManager:
             "kind": "billiards_shot",
             "actor_id": shooter.client_id,
             "actor_nickname": shooter.nickname,
-            "team": team,
+            "team": shooter_team,
+            "scoring_team": scoring_team,
             "ball_id": ball_id,
             "pocket_index": pocket_index,
             "auto": auto,
@@ -1665,6 +1678,7 @@ class ConnectionManager:
         if match.task is not None:
             match.task.cancel()
             match.task = None
+        match.match_id += 1
         match.active = True
         match.phase = "round"
         match.started_at = now
@@ -1701,18 +1715,8 @@ class ConnectionManager:
                     if not participants:
                         return
 
-                    team_a = [p for p in participants if get_slot_team(gt, p.game_slot) == "A"]
-                    team_b = [p for p in participants if get_slot_team(gt, p.game_slot) == "B"]
-                    if team_a and not team_b:
-                        scorer = "A"
-                    elif team_b and not team_a:
-                        scorer = "B"
-                    elif match.taps_a > match.taps_b:
-                        scorer = "A"
-                    elif match.taps_b > match.taps_a:
-                        scorer = "B"
-                    else:
-                        scorer = random.choice(["A", "B"])
+                    # True 50/50 random Red (Team A) vs Blue (Team B) goal every round
+                    scorer = random.choice(["A", "B"])
 
                     if scorer == "A":
                         match.score_a += 1

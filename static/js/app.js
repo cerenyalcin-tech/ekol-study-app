@@ -66,6 +66,14 @@
     return `${s} sn`;
   }
 
+  function getConsumeVerb(item) {
+    return MapData.isDrinkItem(item) ? "içiyor" : "yiyor";
+  }
+
+  function getConsumeCanVerb(item) {
+    return MapData.isDrinkItem(item) ? "içebilirsin" : "yiyebilirsin";
+  }
+
   // DOM References
   const canvas = document.getElementById("game-canvas");
   const hud = document.getElementById("hud");
@@ -724,7 +732,7 @@
   function updateOrderPill() {
     if (!orderStatusPill) return;
     if (localPlayer.is_eating && localPlayer.order_item) {
-      orderStatusPill.textContent = `Afiyet olsun! ${localPlayer.order_item} yiyor...`;
+      orderStatusPill.textContent = `Afiyet olsun! ${localPlayer.order_item} ${getConsumeVerb(localPlayer.order_item)}...`;
       orderStatusPill.className = "pill order-pill is-paid";
       orderStatusPill.classList.remove("hidden");
     } else if (localPlayer.order_item && localPlayer.order_paid) {
@@ -1223,7 +1231,7 @@
         localPlayer.eating_ends_at = new Date(network.getServerNowMs() + 5000).toISOString();
         updateTimerPill();
         updateActionButtons();
-        showToast(`Afiyet olsun! ${localPlayer.order_item} yiyor...`);
+        showToast(`Afiyet olsun! ${localPlayer.order_item} ${getConsumeVerb(localPlayer.order_item)}...`);
         network.sendSit(seat.seat_id, seq);
       } else {
         openStudyPickerModal(nearestSeat);
@@ -1322,7 +1330,7 @@
       localPlayer.order_paid = true;
       cashierModal.classList.add("hidden");
       updateActionButtons();
-      showToast("Ödendi! Masaya oturup afiyetle yiyebilirsin.");
+      showToast(`Ödendi! Masaya oturup afiyetle ${getConsumeCanVerb(item)}.`);
       network.sendPayFood(item);
     });
   }
@@ -1843,7 +1851,7 @@
           updateTimerPill();
           updateActionButtons();
           if (!alreadyOptimistic && localPlayer.order_item) {
-            showToast(`Afiyet olsun! ${localPlayer.order_item} yiyor...`);
+            showToast(`Afiyet olsun! ${localPlayer.order_item} ${getConsumeVerb(localPlayer.order_item)}...`);
           }
         } else {
           const rp = remotePlayers.get(msg.client_id);
@@ -2003,8 +2011,9 @@
           renderer.triggerFoosballGoal(msg.game_id, msg.scorer_team);
         }
         if (localPlayer.game_id && localPlayer.game_id === msg.game_id) {
+          const sideLabel = msg.scorer_team === "A" ? "Kırmızı" : "Mavi";
           showGoalBanner(
-            `⚽ GOL! Tur ${msg.round_num}/${msg.total_rounds} • ${msg.score_a} - ${msg.score_b}`
+            `⚽ GOL! (${sideLabel}) Tur ${msg.round_num}/${msg.total_rounds} • ${msg.score_a} - ${msg.score_b}`
           );
         }
         updateActionButtons();

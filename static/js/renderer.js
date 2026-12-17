@@ -4,6 +4,19 @@
   const MapData = window.EkolMap;
   const Sprites = window.EkolSprites;
 
+  const BILLIARDS_BREAK_POS = { x: 32, y: 27 };
+  const BILLIARDS_POCKETS = [
+    [10, 8], [61, 7], [112, 8],
+    [10, 44], [61, 45], [112, 44],
+  ];
+  const BILLIARDS_OBJECT_BALLS = [
+    { id: 1, col: "#e8c038", x: 74, y: 27, phase: 0.4 },
+    { id: 2, col: "#d63b34", x: 83, y: 20, phase: 1.5 },
+    { id: 3, col: "#2d6ad6", x: 83, y: 34, phase: 2.7 },
+    { id: 4, col: "#1e1f24", x: 93, y: 23, phase: 3.6 },
+    { id: 5, col: "#e87835", x: 93, y: 31, phase: 4.8 },
+  ];
+
   class EkolRenderer {
     constructor(canvas) {
       this.canvas = canvas;
@@ -16,6 +29,7 @@
       this.speechBubbles = new Map();
       this.gameFx = new Map();
       this.billiardsShots = new Map();
+      this.billiardsCueState = new Map();
       this.foosballFx = new Map();
 
       this.camX = MapData.SPAWN.x;
@@ -303,13 +317,74 @@
       });
     }
 
+    _getLiveCueBallPos(gameId, nowPerf) {
+      const shotAnim = this.billiardsShots.get(gameId);
+      if (shotAnim && nowPerf < shotAnim.startedAtMs + shotAnim.durationMs) {
+        const u = Math.max(0, Math.min(1, (nowPerf - shotAnim.startedAtMs) / shotAnim.durationMs));
+        if (u < 0.24) {
+          const cu = u / 0.24;
+          return {
+            x: shotAnim.startX + (shotAnim.impactX - shotAnim.startX) * cu,
+            y: shotAnim.startY + (shotAnim.impactY - shotAnim.startY) * cu,
+          };
+        }
+        const du = Math.min(1, (u - 0.24) / 0.66);
+        const ease = 1 - Math.pow(1 - du, 3);
+        return {
+          x: shotAnim.impactX + (shotAnim.restX - shotAnim.impactX) * ease,
+          y: shotAnim.impactY + (shotAnim.restY - shotAnim.impactY) * ease,
+        };
+      }
+      const saved = this.billiardsCueState.get(gameId);
+      return saved ? { x: saved.x, y: saved.y } : { ...BILLIARDS_BREAK_POS };
+    }
+
     triggerBilliardsShot(gameId, shotInfo) {
       if (!gameId || !shotInfo) return;
+      const now = performance.now();
+      const matchId =
+        shotInfo.match && shotInfo.match.match_id !== undefined ? shotInfo.match.match_id : null;
+      const existing = this.billiardsCueState.get(gameId);
+      const isNewMatch = matchId !== null && existing && existing.matchId !== matchId;
+      const start = isNewMatch ? { ...BILLIARDS_BREAK_POS } : this._getLiveCueBallPos(gameId, now);
+
+      const targetBall =
+        BILLIARDS_OBJECT_BALLS.find((b) => b.id === shotInfo.ball_id) || BILLIARDS_OBJECT_BALLS[0];
+      const pk = BILLIARDS_POCKETS[shotInfo.pocket_index] || BILLIARDS_POCKETS[0];
+
+      const dx = targetBall.x - start.x;
+      const dy = targetBall.y - start.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      const impactX = Math.max(18, Math.min(106, targetBall.x - ux * 4));
+      const impactY = Math.max(15, Math.min(40, targetBall.y - uy * 4));
+
+      const pdx = pk[0] + 1 - targetBall.x;
+      const pdy = pk[1] + 1 - targetBall.y;
+      const pdist = Math.hypot(pdx, pdy) || 1;
+      let txDir = -pdy / pdist;
+      let tyDir = pdx / pdist;
+      if (txDir * ux + tyDir * uy < 0) {
+        txDir = -txDir;
+        tyDir = -tyDir;
+      }
+      const restX = Math.max(18, Math.min(106, impactX + txDir * 10 + ux * 4));
+      const restY = Math.max(15, Math.min(40, impactY + tyDir * 8 + uy * 3));
+
+      this.billiardsCueState.set(gameId, { x: restX, y: restY, matchId });
       this.billiardsShots.set(gameId, {
         ball_id: shotInfo.ball_id,
         pocket_index: shotInfo.pocket_index ?? 0,
         team: shotInfo.team || "A",
-        startedAtMs: performance.now(),
+        startX: start.x,
+        startY: start.y,
+        impactX,
+        impactY,
+        restX,
+        restY,
+        startedAtMs: now,
         durationMs: 1100,
       });
     }
@@ -575,14 +650,16 @@
               } else {
                 this._drawAnimatedBilliardsOverlay(
                   ctx,
+                  gt.game_id,
                   tx,
                   ty,
-                  timeSec,
                   match,
                   hasShotAnim ? shotAnim : null,
                   nowPerf
                 );
               }
+            } else if (gt.kind === "billiards" && (!match || !match.active)) {
+              this.billiardsCueState.delete(gt.game_id);
             }
           },
         });
@@ -764,12 +841,12 @@
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(bx, by, 3, 3);
 
-        // Flashing GOL! plaque above table
+        // Flashing GOL! plaque above table colored by scoring team (A=Red, B=Blue)
         if (Math.floor(nowPerf / 140) % 2 === 0) {
           ctx.save();
           ctx.fillStyle = "rgba(22, 16, 10, 0.92)";
           ctx.fillRect(tx + 24, ty + 14, 36, 16);
-          ctx.strokeStyle = "#ffd15c";
+          ctx.strokeStyle = scorer === "B" ? "#6ea2ff" : "#ff6868";
           ctx.lineWidth = 1;
           ctx.strokeRect(tx + 24.5, ty + 14.5, 35, 15);
           ctx.font = 'bold 9px "Courier New", monospace';
@@ -798,8 +875,8 @@
       }
     }
 
-    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, match, shotAnim, nowPerf) {
-      // Repaint green felt & animate 5 remaining balls + single-ball pocket shot
+    _drawAnimatedBilliardsOverlay(ctx, gameId, tx, ty, match, shotAnim, nowPerf) {
+      // Repaint green felt & animate 5 remaining balls + persistent cue ball physics
       ctx.fillStyle = "#1d6e43";
       ctx.fillRect(tx + 12, ty + 10, 104, 38);
       ctx.fillStyle = "#258753";
@@ -807,24 +884,25 @@
       ctx.fillStyle = "#32a366";
       ctx.fillRect(tx + 16, ty + 14, 96, 2);
 
-      const pockets = [
-        [10, 8], [61, 7], [112, 8],
-        [10, 44], [61, 45], [112, 44],
-      ];
-      for (const [pxX, pxY] of pockets) {
+      for (const [pxX, pxY] of BILLIARDS_POCKETS) {
         ctx.fillStyle = "#141418";
         ctx.fillRect(tx + pxX, ty + pxY, 6, 6);
         ctx.fillStyle = "#08080a";
         ctx.fillRect(tx + pxX + 1, ty + pxY + 1, 4, 4);
       }
 
-      const objectBalls = [
-        { id: 1, col: "#e8c038", x: 74, y: 27, phase: 0.4 },
-        { id: 2, col: "#d63b34", x: 83, y: 20, phase: 1.5 },
-        { id: 3, col: "#2d6ad6", x: 83, y: 34, phase: 2.7 },
-        { id: 4, col: "#1e1f24", x: 93, y: 23, phase: 3.6 },
-        { id: 5, col: "#e87835", x: 93, y: 31, phase: 4.8 },
-      ];
+      // Reset cue ball to break spot ONLY when a brand-new match starts
+      if (match && match.active && match.match_id !== undefined && !shotAnim) {
+        const saved = this.billiardsCueState.get(gameId);
+        if (!saved || saved.matchId !== match.match_id) {
+          this.billiardsCueState.set(gameId, {
+            x: BILLIARDS_BREAK_POS.x,
+            y: BILLIARDS_BREAK_POS.y,
+            matchId: match.match_id,
+          });
+        }
+      }
+
       const remainingSet =
         match && match.active && Array.isArray(match.remaining_balls)
           ? new Set(match.remaining_balls)
@@ -834,43 +912,31 @@
         ? Math.max(0, Math.min(1, (nowPerf - shotAnim.startedAtMs) / shotAnim.durationMs))
         : 0;
       const targetBall =
-        shotAnim && objectBalls.find((b) => b.id === shotAnim.ball_id)
-          ? objectBalls.find((b) => b.id === shotAnim.ball_id)
-          : objectBalls[0];
+        shotAnim && BILLIARDS_OBJECT_BALLS.find((b) => b.id === shotAnim.ball_id)
+          ? BILLIARDS_OBJECT_BALLS.find((b) => b.id === shotAnim.ball_id)
+          : BILLIARDS_OBJECT_BALLS[0];
 
-      // Draw white cue ball (shoots toward target ball at start of shotAnim)
-      let cueX = tx + 32;
-      let cueY = ty + 27;
-      if (shotAnim) {
-        if (u < 0.22) {
-          const cu = u / 0.22;
-          cueX = tx + 32 + (targetBall.x - 36) * cu;
-          cueY = ty + 27 + (targetBall.y - 27) * cu;
-        } else {
-          const settle = Math.max(0, 1 - (u - 0.22) / 0.78);
-          cueX = tx + targetBall.x - 6 - settle * 12;
-          cueY = ty + targetBall.y + Math.sin(u * 16) * settle * 4;
-        }
-      } else {
-        cueY += Math.sin(timeSec * 2.2) * 1.2;
-      }
+      // Draw white cue ball at its persistent / smoothly rolling physics coordinates
+      const cuePos = this._getLiveCueBallPos(gameId, nowPerf);
+      const cueX = tx + cuePos.x;
+      const cueY = ty + cuePos.y;
       ctx.fillStyle = "#1c3324";
       ctx.fillRect(Math.round(cueX), Math.round(cueY) + 1, 4, 4);
       ctx.fillStyle = "#f9f8f4";
       ctx.fillRect(Math.round(cueX), Math.round(cueY), 4, 4);
 
-      // Brief impact spark when cue ball hits target ball
-      if (shotAnim && u >= 0.18 && u <= 0.34) {
+      // Brief impact spark when cue ball strikes target ball
+      if (shotAnim && u >= 0.2 && u <= 0.36) {
         ctx.fillStyle = "rgba(255, 236, 150, 0.85)";
         ctx.fillRect(Math.round(tx + targetBall.x - 2), Math.round(ty + targetBall.y - 2), 6, 6);
       }
 
       // Render resting remaining balls
-      for (const b of objectBalls) {
+      for (const b of BILLIARDS_OBJECT_BALLS) {
         if (shotAnim && b.id === shotAnim.ball_id) {
           // Animate this 1 specific ball rolling smoothly into its pocket
           if (u >= 0.94) {
-            const pk = pockets[shotAnim.pocket_index] || pockets[0];
+            const pk = BILLIARDS_POCKETS[shotAnim.pocket_index] || BILLIARDS_POCKETS[0];
             ctx.fillStyle = "rgba(255, 240, 170, 0.8)";
             ctx.fillRect(tx + pk[0] + 1, ty + pk[1] + 1, 4, 4);
             continue;
@@ -878,10 +944,10 @@
           let bx = tx + b.x;
           let by = ty + b.y;
           let size = 4;
-          if (u > 0.2) {
-            const pu = Math.max(0, Math.min(1, (u - 0.2) / 0.74));
+          if (u > 0.22) {
+            const pu = Math.max(0, Math.min(1, (u - 0.22) / 0.72));
             const ease = 1 - Math.pow(1 - pu, 2);
-            const pk = pockets[shotAnim.pocket_index] || pockets[0];
+            const pk = BILLIARDS_POCKETS[shotAnim.pocket_index] || BILLIARDS_POCKETS[0];
             const targetX = tx + pk[0] + 1;
             const targetY = ty + pk[1] + 1;
             bx = bx + (targetX - bx) * ease;
@@ -906,8 +972,8 @@
 
         let jostleX = 0;
         let jostleY = 0;
-        if (shotAnim && u >= 0.2 && u <= 0.65) {
-          const decay = 1 - (u - 0.2) / 0.45;
+        if (shotAnim && u >= 0.22 && u <= 0.68) {
+          const decay = 1 - (u - 0.22) / 0.46;
           jostleX = Math.sin(u * 26 + b.phase) * 3.5 * decay;
           jostleY = Math.cos(u * 22 + b.phase) * 2.5 * decay;
         }

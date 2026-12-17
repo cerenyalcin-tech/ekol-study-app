@@ -621,15 +621,19 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
         assert b5_fx["auto"] is True
         assert b5_fx["ball_id"] == 5
         assert b5_fx["match"]["remaining_balls"] == []
-        # Team A took shots 1, 3, 4 (3 balls); Team B took shots 2, 5 (2 balls) -> Team A wins
+        assert b5_fx["match"]["match_id"] >= 1
         end1 = ws1.receive_json()
         ws2.receive_json()
         ws3.receive_json()
         assert end1["type"] == "game_match_ended"
-        assert end1["winning_team"] == "A"
-        assert end1["score_a"] == 3
-        assert end1["score_b"] == 2
-        assert end1["message"] == "Ceren ve Beyza kazandı!"
+        assert end1["score_a"] + end1["score_b"] == 5
+        assert end1["score_a"] != end1["score_b"]
+        expected_team = "A" if end1["score_a"] > end1["score_b"] else "B"
+        assert end1["winning_team"] == expected_team
+        if expected_team == "A":
+            assert end1["message"] == "Ceren ve Beyza kazandı!"
+        else:
+            assert end1["message"] == "Ali kazandı!"
 
         # Leave billiards and test 7-round Foosball (1v1: Team A vs Team B)
         for ws in (ws1, ws2, ws3):
@@ -672,10 +676,12 @@ def test_billiards_turns_foosball_spin_and_winner_announcement(
 
         assert len(goals) == 7
         assert goals[0]["round_num"] == 1
-        assert goals[0]["scorer_team"] == "A"
+        assert goals[0]["scorer_team"] in ("A", "B")
         assert goals[-1]["round_num"] == 7
         assert match_end is not None
         assert match_end["score_a"] + match_end["score_b"] == 7
+        expected_foos_winner = "A" if match_end["score_a"] > match_end["score_b"] else "B"
+        assert match_end["winning_team"] == expected_foos_winner
         assert "kazandı!" in match_end["message"]
         assert "-" in match_end["message"]
 

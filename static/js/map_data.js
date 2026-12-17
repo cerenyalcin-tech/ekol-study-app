@@ -308,6 +308,29 @@
     "Türk Kahvesi",
   ];
 
+  const DRINK_ITEMS = new Set([
+    "Türk Kahvesi",
+    "Çabuk Çorba",
+    "Çay",
+    "Kahve",
+    "Su",
+    "Ayran",
+    "Kola",
+    "Gazoz",
+    "Soda",
+    "Limonata",
+    "Meyve Suyu",
+    "Soğuk Çay",
+  ]);
+
+  function isDrinkItem(item) {
+    if (!item) return false;
+    const clean = String(item).trim();
+    if (DRINK_ITEMS.has(clean)) return true;
+    const lower = clean.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+    return /(kahve|çay|çorba|ayran|kola|soda|gazoz|suyu|limonata|içecek)/.test(lower);
+  }
+
   function isNearFoodWindow(x, y) {
     return x >= 90 && x <= 166 && y >= 428 && y <= 532;
   }
@@ -330,6 +353,8 @@
     GAME_TABLES,
     GAME_TABLE_LIST,
     MENU_ITEMS,
+    DRINK_ITEMS,
+    isDrinkItem,
     FRIDGES,
     FOOD_WINDOW,
     COFFEE_STATION,
