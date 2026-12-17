@@ -12,6 +12,7 @@
     CLIENT_ID: "ekol_client_id",
     NICKNAME: "ekol_nickname",
     AVATAR: "ekol_avatar_type",
+    ACCESSORY: "ekol_accessory",
     IOS_TIP_DISMISSED: "ekol_ios_tip_dismissed",
   };
 
@@ -49,29 +50,54 @@
   const countsPill = document.getElementById("room-counts-pill");
   const timerPill = document.getElementById("study-timer-pill");
   const timerText = document.getElementById("study-timer-text");
+  const orderStatusPill = document.getElementById("order-status-pill");
+  const gameMatchPill = document.getElementById("game-match-pill");
   const connPill = document.getElementById("conn-pill");
   const hudAvatarMini = document.getElementById("hud-avatar-mini");
   const profileBtn = document.getElementById("profile-btn");
   const topLeaveBtn = document.getElementById("top-leave-btn");
   const postStandLeaveBtn = document.getElementById("post-stand-leave-btn");
+  const gameActionBtn = document.getElementById("game-action-btn");
   const primaryActionBtn = document.getElementById("primary-action-btn");
   const toastEl = document.getElementById("toast");
+  const winnerBannerEl = document.getElementById("winner-banner");
   const iosTipBanner = document.getElementById("ios-tip-banner");
   const iosTipClose = document.getElementById("ios-tip-close");
+
+  const chatPanel = document.getElementById("chat-panel");
+  const chatToggleBtn = document.getElementById("chat-toggle-btn");
+  const chatCloseBtn = document.getElementById("chat-close-btn");
+  const chatUnreadDot = document.getElementById("chat-unread-dot");
+  const chatMessagesEl = document.getElementById("chat-messages");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  const chatWordCounter = document.getElementById("chat-word-counter");
 
   const welcomeModal = document.getElementById("welcome-modal");
   const welcomeForm = document.getElementById("welcome-form");
   const welcomeNicknameInput = document.getElementById("welcome-nickname");
   const welcomeAvatarGrid = document.getElementById("welcome-avatar-grid");
+  const welcomeAccessoryGrid = document.getElementById("welcome-accessory-grid");
   const welcomeError = document.getElementById("welcome-error");
 
   const profileModal = document.getElementById("profile-modal");
   const profileForm = document.getElementById("profile-form");
   const profileNicknameInput = document.getElementById("profile-nickname");
   const profileAvatarGrid = document.getElementById("profile-avatar-grid");
+  const profileAccessoryGrid = document.getElementById("profile-accessory-grid");
   const profileTotalStats = document.getElementById("profile-total-stats");
   const profileError = document.getElementById("profile-error");
   const profileCancelBtn = document.getElementById("profile-cancel-btn");
+
+  const menuModal = document.getElementById("menu-modal");
+  const menuListEl = document.getElementById("menu-list");
+  const menuCloseBtn = document.getElementById("menu-close-btn");
+
+  const cashierModal = document.getElementById("cashier-modal");
+  const cashierItemBtn = document.getElementById("cashier-item-btn");
+  const cashierPayBox = document.getElementById("cashier-pay-box");
+  const cashierPayBtn = document.getElementById("cashier-pay-btn");
+  const cashierCloseBtn = document.getElementById("cashier-close-btn");
 
   const exitScreen = document.getElementById("exit-screen");
   const exitSummary = document.getElementById("exit-summary");
@@ -85,6 +111,7 @@
   }
   let savedNickname = localStorage.getItem(STORAGE_KEYS.NICKNAME) || "";
   let savedAvatar = localStorage.getItem(STORAGE_KEYS.AVATAR) || "female";
+  let savedAccessory = localStorage.getItem(STORAGE_KEYS.ACCESSORY) || "none";
 
   let inRoom = false;
   let hasInitializedLocalPos = false;
@@ -95,6 +122,8 @@
   const ACTION_COOLDOWN_MS = 400;
   let nearestSeat = null;
   let nearestGameTable = null;
+  let nearFoodWindow = false;
+  let nearCashier = false;
   let preActionPos = null;
   let optimisticKind = null;
   let lastActionTriggerMs = 0;
@@ -103,13 +132,16 @@
   let localActionSeq = 0;
   let inFlightAction = null;
   let toastTimer = null;
+  let winnerTimer = null;
   let swReg = null;
 
   const remotePlayers = new Map();
+  const gameMatches = new Map();
   let localPlayer = {
     client_id: clientId,
     nickname: savedNickname || "Öğrenci",
     avatar_type: savedAvatar,
+    accessory: savedAccessory,
     x: MapData.SPAWN.x,
     y: MapData.SPAWN.y,
     dir: MapData.SPAWN.dir,
@@ -118,6 +150,10 @@
     seat_id: null,
     study_started_at: null,
     total_study_seconds: 0,
+    order_item: null,
+    order_paid: false,
+    is_eating: false,
+    eating_ends_at: null,
     game_id: null,
     game_slot: null,
   };
@@ -140,6 +176,16 @@
     toastTimer = window.setTimeout(() => {
       toastEl.classList.add("hidden");
     }, 3200);
+  }
+
+  function showWinnerBanner(message) {
+    if (!winnerBannerEl) return;
+    winnerBannerEl.textContent = message;
+    winnerBannerEl.classList.remove("hidden");
+    if (winnerTimer) clearTimeout(winnerTimer);
+    winnerTimer = window.setTimeout(() => {
+      winnerBannerEl.classList.add("hidden");
+    }, 4500);
   }
 
   function isIOSNonStandalone() {
@@ -217,6 +263,7 @@
     toggleBtn: document.getElementById("radio-toggle-btn"),
     nextBtn: document.getElementById("radio-next-btn"),
     muteBtn: document.getElementById("radio-mute-btn"),
+    eqEl: document.getElementById("radio-eq"),
   });
 
   const network = new EkolNetwork({
@@ -243,10 +290,13 @@
       !inRoom ||
       !welcomeModal.classList.contains("hidden") ||
       !profileModal.classList.contains("hidden") ||
-      !exitScreen.classList.contains("hidden"),
+      !menuModal.classList.contains("hidden") ||
+      !cashierModal.classList.contains("hidden") ||
+      !exitScreen.classList.contains("hidden") ||
+      document.activeElement === chatInput,
   });
 
-  // Avatar card selection wiring + live animated sprite previews
+  // Avatar & Accessory selectors + live animated sprite previews
   function setupAvatarSelector(gridEl, initialAvatar) {
     let selected = initialAvatar || "female";
     const cards = Array.from(gridEl.querySelectorAll(".avatar-card"));
@@ -266,20 +316,82 @@
     };
   }
 
+  function setupAccessorySelector(gridEl, initialAccessory, onChange) {
+    let selected = initialAccessory || "none";
+    const btns = Array.from(gridEl.querySelectorAll(".accessory-btn"));
+    const apply = (val) => {
+      selected = val || "none";
+      for (const b of btns) {
+        b.classList.toggle("is-selected", b.dataset.accessory === selected);
+      }
+      if (onChange) onChange(selected);
+    };
+    apply(selected);
+    for (const b of btns) {
+      b.addEventListener("click", () => apply(b.dataset.accessory));
+    }
+    return {
+      get: () => selected,
+      set: apply,
+    };
+  }
+
   const welcomeAvatarPicker = setupAvatarSelector(welcomeAvatarGrid, savedAvatar);
   const profileAvatarPicker = setupAvatarSelector(profileAvatarGrid, savedAvatar);
 
-  // Animate avatar previews inside modals
   let previewFrame = 0;
+  let welcomeAccessoryPicker = null;
+  let profileAccessoryPicker = null;
+
+  function refreshWelcomePreviews(accOverride) {
+    const acc =
+      accOverride !== undefined
+        ? accOverride
+        : welcomeAccessoryPicker
+        ? welcomeAccessoryPicker.get()
+        : savedAccessory;
+    welcomeAvatarGrid.querySelectorAll(".avatar-preview").forEach((c) => {
+      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, acc);
+    });
+  }
+
+  function refreshProfilePreviews(accOverride) {
+    const acc =
+      accOverride !== undefined
+        ? accOverride
+        : profileAccessoryPicker
+        ? profileAccessoryPicker.get()
+        : localPlayer.accessory;
+    profileAvatarGrid.querySelectorAll(".avatar-preview").forEach((c) => {
+      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame, acc);
+    });
+  }
+
+  welcomeAccessoryPicker = setupAccessorySelector(
+    welcomeAccessoryGrid,
+    savedAccessory,
+    (acc) => refreshWelcomePreviews(acc)
+  );
+  profileAccessoryPicker = setupAccessorySelector(
+    profileAccessoryGrid,
+    savedAccessory,
+    (acc) => refreshProfilePreviews(acc)
+  );
+
+  // Animate avatar previews inside modals
   window.setInterval(() => {
     previewFrame = (previewFrame + 1) % 3;
-    document.querySelectorAll(".avatar-preview").forEach((c) => {
-      Sprites.drawAvatarPreview(c, c.dataset.avatar, previewFrame);
-    });
+    refreshWelcomePreviews();
+    refreshProfilePreviews();
   }, 320);
 
   function refreshMiniAvatar() {
-    Sprites.drawAvatarPreview(hudAvatarMini, localPlayer.avatar_type, 0);
+    Sprites.drawAvatarPreview(
+      hudAvatarMini,
+      localPlayer.avatar_type,
+      0,
+      localPlayer.accessory || "none"
+    );
   }
 
   function updateRoomCounts(counts) {
@@ -300,9 +412,53 @@
     return counts;
   }
 
+  function updateOrderPill() {
+    if (!orderStatusPill) return;
+    if (localPlayer.is_eating && localPlayer.order_item) {
+      orderStatusPill.textContent = `Afiyet olsun! ${localPlayer.order_item} yiyor...`;
+      orderStatusPill.className = "pill order-pill is-paid";
+      orderStatusPill.classList.remove("hidden");
+    } else if (localPlayer.order_item && localPlayer.order_paid) {
+      orderStatusPill.textContent = `Ödendi: ${localPlayer.order_item} (Masaya otur)`;
+      orderStatusPill.className = "pill order-pill is-paid";
+      orderStatusPill.classList.remove("hidden");
+    } else if (localPlayer.order_item) {
+      orderStatusPill.textContent = `Sipariş: ${localPlayer.order_item} (Kasada Öde)`;
+      orderStatusPill.className = "pill order-pill";
+      orderStatusPill.classList.remove("hidden");
+    } else {
+      orderStatusPill.classList.add("hidden");
+    }
+  }
+
+  function updateGameMatchPill() {
+    if (!gameMatchPill) return;
+    if (!localPlayer.game_id) {
+      gameMatchPill.classList.add("hidden");
+      return;
+    }
+    const gt = MapData.GAME_TABLES[localPlayer.game_id];
+    const match = gameMatches.get(localPlayer.game_id);
+    const parts = [gt ? gt.label : "Oyun"];
+    if (match && match.active && match.ends_at) {
+      const rem = Math.max(0, Math.ceil((Date.parse(match.ends_at) - network.getServerNowMs()) / 1000));
+      if (rem > 0) parts.push(`${rem}sn`);
+    }
+    if (gt && gt.kind === "billiards" && match && match.turn_nickname) {
+      parts.push(`Sıra: ${match.turn_nickname}`);
+    }
+    gameMatchPill.textContent = parts.join(" • ");
+    gameMatchPill.classList.remove("hidden");
+  }
+
   function updateActionButtons() {
     if (!primaryActionBtn) return;
-    if (localPlayer.is_studying) {
+    if (gameActionBtn) {
+      gameActionBtn.classList.add("hidden");
+      gameActionBtn.disabled = false;
+    }
+
+    if (localPlayer.is_studying || localPlayer.is_eating) {
       primaryActionBtn.disabled = false;
       primaryActionBtn.textContent = "Kalk";
       primaryActionBtn.className = "action-btn is-stand-mode";
@@ -312,6 +468,34 @@
       primaryActionBtn.textContent = "Ayrıl";
       primaryActionBtn.className = "action-btn is-game-leave";
       postStandLeaveBtn.classList.add("hidden");
+      if (gameActionBtn) {
+        const gt = MapData.GAME_TABLES[localPlayer.game_id];
+        const match = gameMatches.get(localPlayer.game_id);
+        gameActionBtn.classList.remove("hidden");
+        if (gt && gt.kind === "billiards") {
+          const isMyTurn =
+            !match || !match.turn_client_id || match.turn_client_id === clientId;
+          gameActionBtn.textContent = "Dağıt!";
+          gameActionBtn.disabled = !isMyTurn;
+          gameActionBtn.className = isMyTurn
+            ? "action-btn game-action-btn"
+            : "action-btn is-disabled";
+        } else {
+          gameActionBtn.textContent = "Çevir!";
+          gameActionBtn.disabled = false;
+          gameActionBtn.className = "action-btn game-action-btn";
+        }
+      }
+    } else if (nearCashier) {
+      primaryActionBtn.disabled = false;
+      primaryActionBtn.textContent = "Öde";
+      primaryActionBtn.className = "action-btn is-pay-ready";
+      postStandLeaveBtn.classList.toggle("hidden", !hasStoodUpThisVisit);
+    } else if (nearFoodWindow) {
+      primaryActionBtn.disabled = false;
+      primaryActionBtn.textContent = "Sipariş Ver";
+      primaryActionBtn.className = "action-btn is-order-ready";
+      postStandLeaveBtn.classList.toggle("hidden", !hasStoodUpThisVisit);
     } else if (nearestGameTable) {
       const counts = getGameCounts();
       const occupied = counts.get(nearestGameTable.game_id) || 0;
@@ -336,6 +520,8 @@
       primaryActionBtn.className = "action-btn is-disabled";
       postStandLeaveBtn.classList.toggle("hidden", !hasStoodUpThisVisit);
     }
+    updateOrderPill();
+    updateGameMatchPill();
   }
 
   function updateTimerPill() {
@@ -383,12 +569,13 @@
     const nowMs = performance.now();
     if (nowMs - lastActionTriggerMs < ACTION_COOLDOWN_MS) return;
 
-    if (localPlayer.is_studying) {
+    if (localPlayer.is_studying || localPlayer.is_eating) {
       lockActionCooldown();
       const seq = ++localActionSeq;
       const seat = MapData.SEATS[localPlayer.seat_id];
       const standX = seat ? seat.stand_x : localPlayer.x;
       const standY = seat ? seat.stand_y : localPlayer.y;
+      const wasEating = localPlayer.is_eating;
       const startedMs = localPlayer.study_started_at ? Date.parse(localPlayer.study_started_at) : NaN;
       const approxDuration = Number.isNaN(startedMs)
         ? 0
@@ -398,18 +585,28 @@
       optimisticKind = "stand";
       preActionPos = null;
       localPlayer.is_studying = false;
+      localPlayer.is_eating = false;
+      localPlayer.eating_ends_at = null;
+      if (wasEating) {
+        localPlayer.order_item = null;
+        localPlayer.order_paid = false;
+      }
       localPlayer.seat_id = null;
       localPlayer.study_started_at = null;
       localPlayer.x = standX;
       localPlayer.y = standY;
       localPlayer.is_moving = false;
-      lastSessionDuration = approxDuration;
-      hasStoodUpThisVisit = true;
+      if (!wasEating) {
+        lastSessionDuration = approxDuration;
+        hasStoodUpThisVisit = true;
+        clearStudyNotification();
+        showToast(`Çalışma kaydedildi (${formatTurkishDuration(approxDuration)}).`);
+      } else {
+        showToast("Afiyet olsun!");
+      }
       nearestSeat = null;
       updateTimerPill();
       updateActionButtons();
-      clearStudyNotification();
-      showToast(`Çalışma kaydedildi (${formatTurkishDuration(approxDuration)}).`);
       network.sendStand(seq);
       return;
     }
@@ -435,6 +632,16 @@
       nearestGameTable = null;
       updateActionButtons();
       network.sendLeaveGame(seq);
+      return;
+    }
+
+    if (nearCashier && localPlayer.order_item && !localPlayer.order_paid) {
+      openCashierModal();
+      return;
+    }
+
+    if (nearFoodWindow) {
+      openMenuModal();
       return;
     }
 
@@ -475,19 +682,28 @@
       inFlightAction = { seq, type: "sit", startedAt: Date.now() };
       preActionPos = { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir };
       optimisticKind = "sit";
-      localPlayer.is_studying = true;
       localPlayer.seat_id = seat.seat_id;
       localPlayer.x = seat.sit_x;
       localPlayer.y = seat.sit_y;
       localPlayer.dir = seat.sit_dir;
       localPlayer.is_moving = false;
-      localPlayer.study_started_at = new Date(network.getServerNowMs()).toISOString();
-      hasStoodUpThisVisit = false;
       nearestSeat = null;
-      updateTimerPill();
-      updateActionButtons();
-      triggerStudyNotification();
-      showToast("İyi çalışmalar! Kahven masaya geldi.");
+
+      if (localPlayer.order_item && localPlayer.order_paid) {
+        localPlayer.is_eating = true;
+        localPlayer.eating_ends_at = new Date(network.getServerNowMs() + 5000).toISOString();
+        updateTimerPill();
+        updateActionButtons();
+        showToast(`Afiyet olsun! ${localPlayer.order_item} yiyor...`);
+      } else {
+        localPlayer.is_studying = true;
+        localPlayer.study_started_at = new Date(network.getServerNowMs()).toISOString();
+        hasStoodUpThisVisit = false;
+        updateTimerPill();
+        updateActionButtons();
+        triggerStudyNotification();
+        showToast("İyi çalışmalar! Kahven masaya geldi.");
+      }
       network.sendSit(seat.seat_id, seq);
     }
   }
@@ -500,6 +716,156 @@
     handlePrimaryAction();
   });
 
+  if (gameActionBtn) {
+    gameActionBtn.addEventListener("pointerdown", (e) => {
+      if (gameActionBtn.disabled || !inRoom || !localPlayer.game_id || isActionPending) return;
+      e.preventDefault();
+      e.stopPropagation();
+      lockActionCooldown();
+      const gt = MapData.GAME_TABLES[localPlayer.game_id];
+      const fxKind = gt && gt.kind === "billiards" ? "billiards_shot" : "foosball_spin";
+      renderer.triggerGameFx(localPlayer.game_id, fxKind);
+      network.sendGameAction();
+    });
+  }
+
+  // Canteen Food Menu Modal (Abla) & Cashier Modal (Abiler)
+  function buildMenuItems() {
+    if (!menuListEl) return;
+    menuListEl.innerHTML = "";
+    for (const item of MapData.MENU_ITEMS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu-item-btn";
+      btn.innerHTML = `<span>${item}</span><span class="menu-item-price">0 TL</span>`;
+      btn.addEventListener("click", () => {
+        localPlayer.order_item = item;
+        localPlayer.order_paid = false;
+        menuModal.classList.add("hidden");
+        updateActionButtons();
+        showToast(`${item} sipariş edildi! Kasaya gidip ödeyebilirsin.`);
+        network.sendOrderFood(item);
+      });
+      menuListEl.appendChild(btn);
+    }
+  }
+  buildMenuItems();
+
+  function openMenuModal() {
+    if (!menuModal) return;
+    menuModal.classList.remove("hidden");
+  }
+
+  if (menuCloseBtn) {
+    menuCloseBtn.addEventListener("click", () => {
+      menuModal.classList.add("hidden");
+    });
+  }
+
+  function openCashierModal() {
+    if (!cashierModal || !localPlayer.order_item) return;
+    // STRICT: Only show the single item ordered from the abla (NEVER full menu)
+    cashierItemBtn.textContent = localPlayer.order_item;
+    cashierItemBtn.classList.remove("is-selected");
+    cashierPayBox.classList.add("hidden");
+    cashierModal.classList.remove("hidden");
+  }
+
+  if (cashierItemBtn) {
+    cashierItemBtn.addEventListener("click", () => {
+      cashierItemBtn.classList.add("is-selected");
+      cashierPayBox.classList.remove("hidden");
+    });
+  }
+
+  if (cashierPayBtn) {
+    cashierPayBtn.addEventListener("click", () => {
+      if (!localPlayer.order_item) return;
+      const item = localPlayer.order_item;
+      localPlayer.order_paid = true;
+      cashierModal.classList.add("hidden");
+      updateActionButtons();
+      showToast("Ödendi! Masaya oturup afiyetle yiyebilirsin.");
+      network.sendPayFood(item);
+    });
+  }
+
+  if (cashierCloseBtn) {
+    cashierCloseBtn.addEventListener("click", () => {
+      cashierModal.classList.add("hidden");
+    });
+  }
+
+  // Collapsible Short-Message Chat (Max 10 Words)
+  function appendChatLog(nickname, text) {
+    if (!chatMessagesEl) return;
+    const row = document.createElement("div");
+    row.className = "chat-msg-row";
+    const nickSpan = document.createElement("span");
+    nickSpan.className = "chat-msg-nick";
+    nickSpan.textContent = `${nickname}:`;
+    const bodyNode = document.createTextNode(` ${text}`);
+    row.appendChild(nickSpan);
+    row.appendChild(bodyNode);
+    chatMessagesEl.appendChild(row);
+    while (chatMessagesEl.children.length > 40) {
+      chatMessagesEl.removeChild(chatMessagesEl.firstChild);
+    }
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  function countWords(text) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).length;
+  }
+
+  if (chatInput && chatWordCounter) {
+    chatInput.addEventListener("input", () => {
+      const wc = countWords(chatInput.value);
+      chatWordCounter.textContent = wc > 0 ? `${wc}/10 kelime` : "En fazla 10 kelime";
+      chatWordCounter.style.color = wc > 10 ? "#ff9c97" : "";
+    });
+  }
+
+  if (chatToggleBtn && chatPanel) {
+    chatToggleBtn.addEventListener("click", () => {
+      const willOpen = chatPanel.classList.contains("hidden");
+      chatPanel.classList.toggle("hidden", !willOpen);
+      chatToggleBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) {
+        if (chatUnreadDot) chatUnreadDot.classList.add("hidden");
+        if (chatInput) chatInput.focus();
+      }
+    });
+  }
+
+  if (chatCloseBtn && chatPanel) {
+    chatCloseBtn.addEventListener("click", () => {
+      chatPanel.classList.add("hidden");
+      if (chatToggleBtn) chatToggleBtn.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  if (chatForm && chatInput) {
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const clean = chatInput.value.trim().replace(/\s+/g, " ");
+      if (!clean) return;
+      const wc = countWords(clean);
+      if (wc > 10 || clean.length > 70) {
+        showToast("Mesaj en fazla 10 kelime (70 karakter) olabilir.");
+        return;
+      }
+      network.sendChat(clean);
+      chatInput.value = "";
+      if (chatWordCounter) {
+        chatWordCounter.textContent = "En fazla 10 kelime";
+        chatWordCounter.style.color = "";
+      }
+    });
+  }
+
   function leaveEkol() {
     if (!inRoom) return;
     inRoom = false;
@@ -510,6 +876,8 @@
 
     hud.classList.add("hidden");
     profileModal.classList.add("hidden");
+    menuModal.classList.add("hidden");
+    cashierModal.classList.add("hidden");
     exitSummary.textContent =
       lastSessionDuration > 0
         ? `Son çalışma süren: ${formatTurkishDuration(lastSessionDuration)}. Verimli bir gündü!`
@@ -521,6 +889,7 @@
   postStandLeaveBtn.addEventListener("click", leaveEkol);
 
   rejoinBtn.addEventListener("click", () => {
+    radio.unlockAudio();
     exitScreen.classList.add("hidden");
     hasInitializedLocalPos = false;
     hasStoodUpThisVisit = false;
@@ -529,6 +898,7 @@
       client_id: clientId,
       nickname: localPlayer.nickname,
       avatar_type: localPlayer.avatar_type,
+      accessory: localPlayer.accessory || "none",
     });
   });
 
@@ -539,14 +909,22 @@
         if (pendingJoinProfile) {
           localStorage.setItem(STORAGE_KEYS.NICKNAME, pendingJoinProfile.nickname);
           localStorage.setItem(STORAGE_KEYS.AVATAR, pendingJoinProfile.avatar_type);
+          localStorage.setItem(STORAGE_KEYS.ACCESSORY, pendingJoinProfile.accessory || "none");
           localPlayer.nickname = pendingJoinProfile.nickname;
           localPlayer.avatar_type = pendingJoinProfile.avatar_type;
+          localPlayer.accessory = pendingJoinProfile.accessory || "none";
           pendingJoinProfile = null;
           inRoom = true;
           welcomeModal.classList.add("hidden");
           exitScreen.classList.add("hidden");
           hud.classList.remove("hidden");
           maybeShowIOSTip();
+        }
+        gameMatches.clear();
+        if (msg.game_matches) {
+          for (const [gid, gm] of Object.entries(msg.game_matches)) {
+            gameMatches.set(gid, gm);
+          }
         }
         remotePlayers.clear();
         const list = msg.players || [];
@@ -557,7 +935,7 @@
             if (preserveInFlight) {
               localPlayer.total_study_seconds =
                 p.total_study_seconds ?? localPlayer.total_study_seconds;
-            } else if (!hasInitializedLocalPos || p.is_studying || p.game_id) {
+            } else if (!hasInitializedLocalPos || p.is_studying || p.is_eating || p.game_id) {
               localPlayer = {
                 ...localPlayer,
                 ...p,
@@ -571,6 +949,9 @@
               // Client is the sole authority for walking (x, y); never rubber-band on reconnect
               localPlayer.total_study_seconds =
                 p.total_study_seconds ?? localPlayer.total_study_seconds;
+              localPlayer.accessory = p.accessory || localPlayer.accessory;
+              localPlayer.order_item = p.order_item ?? localPlayer.order_item;
+              localPlayer.order_paid = p.order_paid ?? localPlayer.order_paid;
               network.sendMove(
                 localPlayer.x,
                 localPlayer.y,
@@ -709,8 +1090,10 @@
         if (msg.client_id === clientId) {
           localPlayer.nickname = msg.nickname;
           localPlayer.avatar_type = msg.avatar_type;
+          localPlayer.accessory = msg.accessory || "none";
           localStorage.setItem(STORAGE_KEYS.NICKNAME, msg.nickname);
           localStorage.setItem(STORAGE_KEYS.AVATAR, msg.avatar_type);
+          localStorage.setItem(STORAGE_KEYS.ACCESSORY, localPlayer.accessory);
           refreshMiniAvatar();
           if (pendingProfileModalUpdate) {
             pendingProfileModalUpdate = false;
@@ -724,6 +1107,111 @@
           if (rp) {
             rp.nickname = msg.nickname;
             rp.avatar_type = msg.avatar_type;
+            rp.accessory = msg.accessory || "none";
+          }
+        }
+        break;
+      }
+
+      case "chat_message": {
+        appendChatLog(msg.nickname || "Öğrenci", msg.text || "");
+        renderer.setSpeechBubble(msg.client_id, msg.text || "");
+        if (chatPanel && chatPanel.classList.contains("hidden") && chatUnreadDot) {
+          chatUnreadDot.classList.remove("hidden");
+        }
+        break;
+      }
+
+      case "player_order_updated": {
+        if (msg.client_id === clientId) {
+          localPlayer.order_item = msg.order_item || null;
+          localPlayer.order_paid = Boolean(msg.order_paid);
+          updateActionButtons();
+        } else {
+          const rp = remotePlayers.get(msg.client_id);
+          if (rp) {
+            rp.order_item = msg.order_item || null;
+            rp.order_paid = Boolean(msg.order_paid);
+          }
+        }
+        break;
+      }
+
+      case "player_eating_started": {
+        if (msg.client_id === clientId) {
+          if (isStaleLocalEvent(msg, ["sit"])) break;
+          const alreadyOptimistic =
+            optimisticKind === "sit" && localPlayer.seat_id === msg.seat_id && localPlayer.is_eating;
+          optimisticKind = null;
+          inFlightAction = null;
+          preActionPos = null;
+          localPlayer.is_studying = false;
+          localPlayer.is_eating = true;
+          localPlayer.seat_id = msg.seat_id;
+          localPlayer.order_item = msg.order_item || localPlayer.order_item;
+          localPlayer.order_paid = true;
+          localPlayer.eating_ends_at = msg.eating_ends_at;
+          localPlayer.x = msg.x;
+          localPlayer.y = msg.y;
+          localPlayer.dir = msg.dir;
+          localPlayer.is_moving = false;
+          updateTimerPill();
+          updateActionButtons();
+          if (!alreadyOptimistic && localPlayer.order_item) {
+            showToast(`Afiyet olsun! ${localPlayer.order_item} yiyor...`);
+          }
+        } else {
+          const rp = remotePlayers.get(msg.client_id);
+          if (rp) {
+            rp.is_studying = false;
+            rp.is_eating = true;
+            rp.seat_id = msg.seat_id;
+            rp.order_item = msg.order_item || rp.order_item;
+            rp.order_paid = true;
+            rp.x = msg.x;
+            rp.y = msg.y;
+            rp.targetX = msg.x;
+            rp.targetY = msg.y;
+            rp.dir = msg.dir;
+            rp.is_moving = false;
+          }
+        }
+        break;
+      }
+
+      case "player_eating_finished": {
+        if (msg.client_id === clientId) {
+          if (msg.action_seq !== undefined && msg.action_seq !== null && isStaleLocalEvent(msg, ["stand"])) break;
+          const alreadyOptimistic = optimisticKind === "stand";
+          optimisticKind = null;
+          inFlightAction = null;
+          preActionPos = null;
+          localPlayer.is_eating = false;
+          localPlayer.eating_ends_at = null;
+          localPlayer.order_item = null;
+          localPlayer.order_paid = false;
+          localPlayer.seat_id = null;
+          localPlayer.x = msg.x;
+          localPlayer.y = msg.y;
+          localPlayer.dir = msg.dir || localPlayer.dir;
+          localPlayer.is_moving = false;
+          updateActionButtons();
+          if (!alreadyOptimistic) {
+            showToast("Afiyet olsun! Çalışmak için tekrar oturabilirsin.");
+          }
+        } else {
+          const rp = remotePlayers.get(msg.client_id);
+          if (rp) {
+            rp.is_eating = false;
+            rp.eating_ends_at = null;
+            rp.order_item = null;
+            rp.order_paid = false;
+            rp.seat_id = null;
+            rp.x = msg.x;
+            rp.y = msg.y;
+            rp.targetX = msg.x;
+            rp.targetY = msg.y;
+            rp.is_moving = false;
           }
         }
         break;
@@ -737,6 +1225,9 @@
       }
 
       case "player_played": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
+        }
         if (msg.client_id === clientId) {
           if (isStaleLocalEvent(msg, ["play"])) break;
           const alreadyOptimistic =
@@ -772,6 +1263,9 @@
       }
 
       case "player_left_game": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
+        }
         if (msg.client_id === clientId) {
           if (isStaleLocalEvent(msg, ["leave_game"])) break;
           optimisticKind = null;
@@ -799,12 +1293,35 @@
         break;
       }
 
+      case "game_action_fx": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
+        }
+        if (msg.game_id) {
+          renderer.triggerGameFx(msg.game_id, msg.kind);
+        }
+        updateActionButtons();
+        break;
+      }
+
+      case "game_match_ended": {
+        if (msg.match && msg.game_id) {
+          gameMatches.set(msg.game_id, msg.match);
+        }
+        updateActionButtons();
+        const label = msg.label ? `${msg.label}: ` : "";
+        showWinnerBanner(`🏆 ${label}${msg.message}`);
+        break;
+      }
+
       case "sit_rejected": {
         if (isStaleLocalEvent(msg, ["sit"])) break;
         if (optimisticKind === "sit") {
           optimisticKind = null;
           inFlightAction = null;
           localPlayer.is_studying = false;
+          localPlayer.is_eating = false;
+          localPlayer.eating_ends_at = null;
           localPlayer.seat_id = null;
           localPlayer.study_started_at = null;
           if (preActionPos) {
@@ -885,6 +1402,7 @@
     }
     localPlayer.nickname = profile.nickname;
     localPlayer.avatar_type = profile.avatar_type;
+    localPlayer.accessory = profile.accessory || "none";
     inRoom = true;
     welcomeModal.classList.add("hidden");
     exitScreen.classList.add("hidden");
@@ -907,6 +1425,7 @@
   // Welcome Form
   welcomeForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    radio.unlockAudio();
     const nick = welcomeNicknameInput.value.trim().slice(0, 16);
     if (!nick) {
       welcomeError.textContent = "Lütfen bir takma ad gir.";
@@ -917,13 +1436,16 @@
     welcomeNicknameInput.classList.remove("is-invalid");
     welcomeError.classList.add("hidden");
     const avatar = welcomeAvatarPicker.get();
-    enterRoom({ client_id: clientId, nickname: nick, avatar_type: avatar }, true);
+    const accessory = welcomeAccessoryPicker.get();
+    enterRoom({ client_id: clientId, nickname: nick, avatar_type: avatar, accessory }, true);
   });
 
   // Profile Edit Modal
   profileBtn.addEventListener("click", () => {
     profileNicknameInput.value = localPlayer.nickname;
     profileAvatarPicker.set(localPlayer.avatar_type);
+    profileAccessoryPicker.set(localPlayer.accessory || "none");
+    refreshProfilePreviews();
     profileTotalStats.textContent = `Toplam Çalışma: ${formatTurkishDuration(
       localPlayer.total_study_seconds || 0
     )}`;
@@ -950,8 +1472,9 @@
     profileNicknameInput.classList.remove("is-invalid");
     profileError.classList.add("hidden");
     const avatar = profileAvatarPicker.get();
+    const accessory = profileAccessoryPicker.get();
     pendingProfileModalUpdate = true;
-    network.sendProfileUpdate(nick, avatar);
+    network.sendProfileUpdate(nick, avatar, accessory);
   });
 
   // Main 60 FPS Game Loop
@@ -965,7 +1488,7 @@
 
     if (inRoom) {
       // 1. Local walking movement & sliding collision
-      if (!localPlayer.is_studying && !localPlayer.game_id) {
+      if (!localPlayer.is_studying && !localPlayer.is_eating && !localPlayer.game_id) {
         const { vx, vy } = input.getVector();
         const moving = vx !== 0 || vy !== 0;
 
@@ -990,27 +1513,45 @@
           network.sendMove(localPlayer.x, localPlayer.y, localPlayer.dir, false, true);
         }
 
-        // Check nearest game table (billiards / foosball) and nearest available study seat
+        // Check nearest interactive zones (cashier, food window, game table, study seat)
         const occupiedSeats = new Set();
         for (const rp of remotePlayers.values()) {
-          if (rp.is_studying && rp.seat_id) occupiedSeats.add(rp.seat_id);
+          if ((rp.is_studying || rp.is_eating) && rp.seat_id) occupiedSeats.add(rp.seat_id);
         }
-        const gameCandidate = MapData.findNearestGameTable(localPlayer.x, localPlayer.y, 56);
-        const seatCandidate = gameCandidate
-          ? null
-          : MapData.findNearestAvailableSeat(localPlayer.x, localPlayer.y, occupiedSeats, 66);
+        const cashierCandidate =
+          Boolean(localPlayer.order_item && !localPlayer.order_paid) &&
+          MapData.isNearCashier(localPlayer.x, localPlayer.y);
+        const foodCandidate =
+          !cashierCandidate && MapData.isNearFoodWindow(localPlayer.x, localPlayer.y);
+        const gameCandidate =
+          cashierCandidate || foodCandidate
+            ? null
+            : MapData.findNearestGameTable(localPlayer.x, localPlayer.y, 56);
+        const seatCandidate =
+          cashierCandidate || foodCandidate || gameCandidate
+            ? null
+            : MapData.findNearestAvailableSeat(localPlayer.x, localPlayer.y, occupiedSeats, 66);
 
         const prevGameId = nearestGameTable ? nearestGameTable.game_id : null;
         const nextGameId = gameCandidate ? gameCandidate.game_id : null;
         const prevSeatId = nearestSeat ? nearestSeat.seat_id : null;
         const nextSeatId = seatCandidate ? seatCandidate.seat_id : null;
+        const zoneChanged =
+          nearCashier !== cashierCandidate ||
+          nearFoodWindow !== foodCandidate ||
+          prevGameId !== nextGameId ||
+          prevSeatId !== nextSeatId;
 
+        nearCashier = cashierCandidate;
+        nearFoodWindow = foodCandidate;
         nearestGameTable = gameCandidate;
         nearestSeat = seatCandidate;
-        if (prevGameId !== nextGameId || prevSeatId !== nextSeatId) {
+        if (zoneChanged) {
           updateActionButtons();
         }
       } else {
+        nearCashier = false;
+        nearFoodWindow = false;
         nearestSeat = null;
         nearestGameTable = null;
       }
@@ -1020,6 +1561,7 @@
       for (const rp of remotePlayers.values()) {
         if (
           !rp.is_studying &&
+          !rp.is_eating &&
           !rp.game_id &&
           rp.targetX !== undefined &&
           rp.targetY !== undefined
@@ -1029,10 +1571,11 @@
         }
       }
 
-      // 3. Refresh study timer once every ~250ms
-      if (localPlayer.is_studying && nowMs - lastHudTick > 250) {
+      // 3. Refresh study timer & match countdown once every ~250ms
+      if ((localPlayer.is_studying || localPlayer.game_id) && nowMs - lastHudTick > 250) {
         lastHudTick = nowMs;
-        updateTimerPill();
+        if (localPlayer.is_studying) updateTimerPill();
+        if (localPlayer.game_id) updateGameMatchPill();
       }
     }
 
@@ -1044,7 +1587,11 @@
       remotePlayers,
       inRoom ? nearestSeat : null,
       inRoom ? nearestGameTable : null,
-      inRoom ? getGameCounts() : null
+      inRoom ? getGameCounts() : null,
+      inRoom ? gameMatches : null,
+      network.getServerNowMs(),
+      inRoom ? nearCashier : false,
+      inRoom ? nearFoodWindow : false
     );
 
     requestAnimationFrame(gameLoop);
@@ -1057,12 +1604,11 @@
       client_id: clientId,
       nickname: savedNickname.trim().slice(0, 16),
       avatar_type: savedAvatar,
+      accessory: savedAccessory,
     });
   } else {
     // Draw initial modal previews immediately
-    document.querySelectorAll(".avatar-preview").forEach((c) => {
-      Sprites.drawAvatarPreview(c, c.dataset.avatar, 0);
-    });
+    refreshWelcomePreviews();
   }
 
   requestAnimationFrame(gameLoop);

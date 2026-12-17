@@ -133,6 +133,7 @@ async def get_user_profile(client_id: str) -> JSONResponse:
             "client_id": user.client_id,
             "nickname": user.nickname,
             "avatar_type": user.avatar_type,
+            "accessory": getattr(user, "accessory", "none"),
             "total_study_seconds": user.total_study_seconds,
             "active_session": (
                 {
@@ -186,6 +187,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             if msg_type == "move":
                 await manager.handle_move(client_id, data)
+            elif msg_type == "chat":
+                await manager.handle_chat(websocket, client_id, data)
+            elif msg_type == "order_food":
+                await manager.handle_order_food(websocket, client_id, data)
+            elif msg_type == "pay_food":
+                await manager.handle_pay_food(websocket, client_id, data)
             elif msg_type == "sit":
                 await manager.handle_sit(websocket, client_id, data)
             elif msg_type == "stand":
@@ -194,6 +201,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.handle_play(websocket, client_id, data)
             elif msg_type == "leave_game":
                 await manager.handle_leave_game(client_id, data)
+            elif msg_type == "game_action":
+                await manager.handle_game_action(websocket, client_id, data)
             elif msg_type in ("profile_update", "update_profile"):
                 await manager.handle_profile_update(websocket, client_id, data)
             elif msg_type == "leave":

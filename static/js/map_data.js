@@ -287,6 +287,34 @@
     return bestTable;
   }
 
+  const MENU_ITEMS = [
+    "Simit",
+    "Poğaça",
+    "Börek",
+    "Tost",
+    "Köfte",
+    "Döner",
+    "Adana",
+    "Sucuk Ekmek",
+    "Sosis + Patates",
+    "Kumru",
+    "Soğuk Sandviç",
+    "Ton Balığı",
+    "Ekmek Arası Patates",
+    "Nugget",
+    "Pizza Tost",
+    "Çabuk Çorba",
+    "Türk Kahvesi",
+  ];
+
+  function isNearFoodWindow(x, y) {
+    return x >= 90 && x <= 166 && y >= 428 && y <= 532;
+  }
+
+  function isNearCashier(x, y) {
+    return x >= 100 && x <= 426 && y >= 710 && y <= 786;
+  }
+
   window.EkolMap = {
     MAP_WIDTH,
     MAP_HEIGHT,
@@ -300,6 +328,7 @@
     SEAT_LIST,
     GAME_TABLES,
     GAME_TABLE_LIST,
+    MENU_ITEMS,
     FRIDGES,
     FOOD_WINDOW,
     COFFEE_STATION,
@@ -314,5 +343,7 @@
     resolveMovement,
     findNearestAvailableSeat,
     findNearestGameTable,
+    isNearFoodWindow,
+    isNearCashier,
   };
 })();

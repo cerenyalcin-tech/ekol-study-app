@@ -33,6 +33,10 @@
       bottom: "#863042",
       shoes: "#3a2824",
       blush: "#e58c82",
+      bagDark: "#273750",
+      bag: "#3c5478",
+      bagLight: "#5876a3",
+      bagStrap: "#d8a448",
     },
     male: {
       outline: "#1f242c",
@@ -50,6 +54,10 @@
       bottom: "#35445c",
       shoes: "#282220",
       blush: "#df8a7c",
+      bagDark: "#2d323b",
+      bag: "#494f5c",
+      bagLight: "#697182",
+      bagStrap: "#c88642",
     },
     nonbinary: {
       outline: "#241f30",
@@ -58,19 +66,65 @@
       hairDark: "#4b4166",
       hair: "#6d608e",
       hairLight: "#988ab8",
-      hairClip: "#e6a83a",
+      hairClip: "#6d608e",
       topDark: "#9c6b21",
       top: "#d49635",
       topLight: "#edc05c",
-      collar: "#2e6d73",
+      collar: "#b87a24",
       bottomDark: "#22343c",
       bottom: "#334d59",
       shoes: "#33262c",
       blush: "#df8f8d",
+      bagDark: "#1d4945",
+      bag: "#2f6e68",
+      bagLight: "#49948c",
+      bagStrap: "#df9d46",
     },
   };
 
-  function drawCharacterFrame(avatarType, dir, mode, frameIdx) {
+  function drawAccessory(ctx, accessory, dir, yOff) {
+    if (accessory === "ribbon") {
+      // Cute pixel bow/ribbon on the head (available for all 3 characters)
+      if (dir === "down") {
+        px(ctx, 13, 1 + yOff, 6, 3, "#781d34");
+        px(ctx, 13, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 17, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 15, 2 + yOff, 2, 2, "#ff8aa5");
+      } else if (dir === "up") {
+        px(ctx, 9, 1 + yOff, 6, 3, "#781d34");
+        px(ctx, 9, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 13, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 11, 2 + yOff, 2, 2, "#ff8aa5");
+      } else if (dir === "left") {
+        px(ctx, 11, 1 + yOff, 5, 3, "#781d34");
+        px(ctx, 11, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 14, 2 + yOff, 2, 2, "#ff8aa5");
+      } else {
+        px(ctx, 8, 1 + yOff, 5, 3, "#781d34");
+        px(ctx, 11, 2 + yOff, 2, 2, "#e84c70");
+        px(ctx, 8, 2 + yOff, 2, 2, "#ff8aa5");
+      }
+    } else if (accessory === "tie") {
+      // Crisp pixel tie on chest (available for all 3 characters)
+      if (dir === "down") {
+        px(ctx, 9, 14 + yOff, 6, 2, "#f4efe6");
+        px(ctx, 11, 15 + yOff, 2, 5, "#9c2230");
+        px(ctx, 11, 15 + yOff, 2, 2, "#e04656");
+        px(ctx, 11, 17 + yOff, 2, 3, "#c43040");
+        px(ctx, 11, 20 + yOff, 2, 1, "#781622");
+      } else if (dir === "left") {
+        px(ctx, 7, 15 + yOff, 2, 2, "#f4efe6");
+        px(ctx, 7, 16 + yOff, 2, 4, "#c43040");
+      } else if (dir === "right") {
+        px(ctx, 15, 15 + yOff, 2, 2, "#f4efe6");
+        px(ctx, 15, 16 + yOff, 2, 4, "#c43040");
+      } else {
+        px(ctx, 9, 14 + yOff, 6, 1, "#f4efe6");
+      }
+    }
+  }
+
+  function drawCharacterFrame(avatarType, dir, mode, frameIdx, accessory = "none") {
     const { canvas, ctx } = makeCanvas(24, 32);
     const p = AVATAR_STYLES[avatarType] || AVATAR_STYLES.female;
     const isSit = mode === "sit";
@@ -129,8 +183,14 @@
       }
     }
 
-    // Torso / Outfit
+    // Torso / Outfit + Engineering Backpack
     if (dir === "down" || dir === "up") {
+      // Backpack edges slightly peeking behind shoulders in front view
+      if (dir === "down") {
+        px(ctx, 5, 14 + yOff, 2, 6, p.bagDark);
+        px(ctx, 17, 14 + yOff, 2, 6, p.bagDark);
+      }
+
       px(ctx, 6, 14 + yOff, 12, 9, p.outline);
       px(ctx, 7, 15 + yOff, 10, 7, p.top);
       px(ctx, 8, 15 + yOff, 8, 2, p.topLight);
@@ -143,13 +203,29 @@
         px(ctx, 9, 20 + yOff, 2, 2, p.bottomDark);
         px(ctx, 13, 20 + yOff, 2, 2, p.bottomDark);
       } else if (avatarType === "nonbinary") {
-        // Layered cardigan scarf / collar
-        px(ctx, 10, 15 + yOff, 4, 5, p.collar);
+        // Clean gender-neutral crewneck sweater trim (no default tie)
+        px(ctx, 9, 15 + yOff, 6, 1, p.collar);
+        px(ctx, 7, 19 + yOff, 10, 1, p.topDark);
       } else {
         // Hoodie pocket + drawstrings
         px(ctx, 9, 18 + yOff, 6, 3, p.topDark);
         px(ctx, 10, 15 + yOff, 1, 3, p.collar);
         px(ctx, 13, 15 + yOff, 1, 3, p.collar);
+      }
+
+      if (dir === "down") {
+        // Backpack shoulder straps on front torso
+        px(ctx, 7, 15 + yOff, 1, 5, p.bag);
+        px(ctx, 16, 15 + yOff, 1, 5, p.bag);
+        px(ctx, 7, 18 + yOff, 1, 1, p.bagStrap);
+        px(ctx, 16, 18 + yOff, 1, 1, p.bagStrap);
+      } else {
+        // Full pixel-art backpack visible on back
+        px(ctx, 7, 14 + yOff, 10, 8, p.outline);
+        px(ctx, 8, 15 + yOff, 8, 6, p.bag);
+        px(ctx, 9, 15 + yOff, 6, 2, p.bagLight);
+        px(ctx, 8, 19 + yOff, 8, 2, p.bagDark);
+        px(ctx, 11, 17 + yOff, 2, 1, p.bagStrap);
       }
 
       // Arms
@@ -171,6 +247,20 @@
       if (avatarType === "female") {
         px(ctx, 7, 20 + yOff, 10, 3, p.outline);
         px(ctx, 8, 20 + yOff, 8, 2, p.bottom);
+      }
+      // Side backpack protruding cleanly on back
+      if (dir === "left") {
+        px(ctx, 16, 14 + yOff, 4, 8, p.outline);
+        px(ctx, 16, 15 + yOff, 3, 6, p.bag);
+        px(ctx, 16, 15 + yOff, 2, 2, p.bagLight);
+        px(ctx, 17, 18 + yOff, 1, 1, p.bagStrap);
+        px(ctx, 12, 15 + yOff, 2, 4, p.bagDark);
+      } else {
+        px(ctx, 4, 14 + yOff, 4, 8, p.outline);
+        px(ctx, 5, 15 + yOff, 3, 6, p.bag);
+        px(ctx, 6, 15 + yOff, 2, 2, p.bagLight);
+        px(ctx, 6, 18 + yOff, 1, 1, p.bagStrap);
+        px(ctx, 10, 15 + yOff, 2, 4, p.bagDark);
       }
       // Side arm (pointing slightly forward when seated)
       const swing = isSit ? (dir === "right" ? 2 : -2) : step === 1 ? -1 : step === 2 ? 1 : 0;
@@ -201,12 +291,13 @@
       px(ctx, 7, 3 + yOff, 9, 2, p.hairLight);
 
       if (avatarType === "female") {
-        // Long auburn framing hair + gold clip
-        px(ctx, 5, 6 + yOff, 2, 9, p.hairDark);
-        px(ctx, 17, 6 + yOff, 2, 9, p.hairDark);
-        px(ctx, 6, 6 + yOff, 2, 3, p.hair);
-        px(ctx, 16, 6 + yOff, 2, 3, p.hair);
-        px(ctx, 15, 5 + yOff, 2, 2, p.hairClip);
+        // Longer, fuller framing auburn hair reaching chest/shoulders
+        px(ctx, 4, 5 + yOff, 3, 13, p.hairDark);
+        px(ctx, 17, 5 + yOff, 3, 13, p.hairDark);
+        px(ctx, 5, 6 + yOff, 2, 12, p.hair);
+        px(ctx, 17, 6 + yOff, 2, 12, p.hair);
+        px(ctx, 6, 6 + yOff, 2, 4, p.hairLight);
+        px(ctx, 16, 6 + yOff, 2, 4, p.hairLight);
       } else if (avatarType === "male") {
         // Tousled bangs
         px(ctx, 8, 6 + yOff, 3, 2, p.hair);
@@ -214,11 +305,11 @@
         px(ctx, 6, 6 + yOff, 1, 3, p.hairDark);
         px(ctx, 17, 6 + yOff, 1, 3, p.hairDark);
       } else {
-        // Stylish asymmetric wavy bob + mustard pin
-        px(ctx, 5, 6 + yOff, 2, 7, p.hair);
-        px(ctx, 17, 6 + yOff, 2, 7, p.hairDark);
-        px(ctx, 7, 6 + yOff, 5, 2, p.hairLight);
-        px(ctx, 14, 6 + yOff, 2, 2, p.hairClip);
+        // Clean gender-neutral textured medium-short hair
+        px(ctx, 5, 6 + yOff, 2, 5, p.hair);
+        px(ctx, 17, 6 + yOff, 2, 5, p.hairDark);
+        px(ctx, 7, 6 + yOff, 4, 2, p.hairLight);
+        px(ctx, 13, 6 + yOff, 3, 2, p.hair);
       }
     } else if (dir === "up") {
       // Back of head covered in shaded hair
@@ -227,8 +318,12 @@
       px(ctx, 7, 4 + yOff, 9, 3, p.hairLight);
       px(ctx, 6, 10 + yOff, 12, 3, p.hairDark);
       if (avatarType === "female") {
-        px(ctx, 6, 12 + yOff, 12, 4, p.hairDark);
-        px(ctx, 8, 13 + yOff, 8, 2, p.hair);
+        // Long full flowing hair framing upper back & shoulders
+        px(ctx, 5, 11 + yOff, 14, 7, p.hairDark);
+        px(ctx, 6, 12 + yOff, 12, 5, p.hair);
+        px(ctx, 8, 13 + yOff, 8, 3, p.hairLight);
+        px(ctx, 7, 17 + yOff, 3, 2, p.hairDark);
+        px(ctx, 14, 17 + yOff, 3, 2, p.hairDark);
       }
     } else if (dir === "left") {
       // Facing left
@@ -241,11 +336,12 @@
       px(ctx, 7, 3 + yOff, 7, 2, p.hairLight);
       px(ctx, 13, 6 + yOff, 5, 7, p.hairDark);
       if (avatarType === "female") {
-        px(ctx, 13, 6 + yOff, 5, 10, p.hair);
-        px(ctx, 10, 5 + yOff, 2, 2, p.hairClip);
+        // Long fuller hair cascading down back/shoulder
+        px(ctx, 13, 6 + yOff, 6, 12, p.hairDark);
+        px(ctx, 14, 6 + yOff, 4, 11, p.hair);
+        px(ctx, 15, 7 + yOff, 2, 7, p.hairLight);
       } else if (avatarType === "nonbinary") {
-        px(ctx, 12, 6 + yOff, 6, 7, p.hair);
-        px(ctx, 9, 5 + yOff, 2, 1, p.hairClip);
+        px(ctx, 12, 6 + yOff, 6, 6, p.hair);
       }
     } else {
       // Facing right
@@ -258,13 +354,16 @@
       px(ctx, 10, 3 + yOff, 7, 2, p.hairLight);
       px(ctx, 6, 6 + yOff, 5, 7, p.hairDark);
       if (avatarType === "female") {
-        px(ctx, 6, 6 + yOff, 5, 10, p.hair);
-        px(ctx, 12, 5 + yOff, 2, 2, p.hairClip);
+        // Long fuller hair cascading down back/shoulder
+        px(ctx, 5, 6 + yOff, 6, 12, p.hairDark);
+        px(ctx, 6, 6 + yOff, 4, 11, p.hair);
+        px(ctx, 7, 7 + yOff, 2, 7, p.hairLight);
       } else if (avatarType === "nonbinary") {
-        px(ctx, 6, 6 + yOff, 6, 7, p.hair);
-        px(ctx, 13, 5 + yOff, 2, 1, p.hairClip);
+        px(ctx, 6, 6 + yOff, 6, 6, p.hair);
       }
     }
+
+    drawAccessory(ctx, accessory, dir, yOff);
 
     return canvas;
   }
@@ -814,8 +913,8 @@
     return canvas;
   }
 
-  function buildCoffeeMachine(variant = 0) {
-    // 60x54 detailed 16-bit commercial espresso / coffee machine
+  function buildCoffeeMachine(variant = 0, pourFrame = 0) {
+    // 60x54 detailed 16-bit commercial espresso / coffee machine with continuous pouring stream
     const { canvas, ctx } = makeCanvas(60, 54);
     const body = variant === 0 ? "#38414d" : "#4a332d";
     const bodyLight = variant === 0 ? "#556170" : "#6b4c43";
@@ -834,25 +933,48 @@
     px(ctx, 21, 2, 6, 5, "#faf5ec");
     px(ctx, 29, 2, 6, 5, "#e6ddd0");
 
-    // Front gauge, accent trim & amber power glow
+    // Front gauge, accent trim & animated amber brew glow
     px(ctx, 10, 14, 40, 8, accent);
     px(ctx, 14, 16, 6, 5, "#f5efe4"); // pressure dial
     px(ctx, 16, 17, 2, 2, "#2a2d34");
-    px(ctx, 41, 16, 5, 4, "#ffbe44"); // warm ready light
+    px(ctx, 41, 16, 5, 4, pourFrame % 2 === 0 ? "#ffbe44" : "#ffe187");
 
-    // Twin group heads & brewed coffee streams into cups/carafe
+    // Twin group heads & animated dark-brown pouring streams into cup/carafe
     px(ctx, 10, 23, 40, 16, "#1a1e24");
     px(ctx, 15, 24, 10, 5, "#cfd7e0");
     px(ctx, 35, 24, 10, 5, "#cfd7e0");
-    px(ctx, 19, 29, 2, 4, "#512c1b");
-    px(ctx, 39, 29, 2, 4, "#512c1b");
-    // Ceramic cups / dark carafe on drip tray
-    px(ctx, 16, 32, 8, 7, "#faf6ee");
-    px(ctx, 34, 31, 12, 8, "#2c2220");
+
+    // Continuous pouring coffee streams (3 animated droplet phases)
+    const dropOffset = pourFrame % 3;
+    px(ctx, 19, 29, 2, 5, "#4e2817");
+    px(ctx, 19, 29 + dropOffset, 1, 2, "#874a2b");
+    px(ctx, 39, 29, 2, 5, "#4e2817");
+    px(ctx, 40, 29 + ((dropOffset + 1) % 3), 1, 2, "#874a2b");
+
+    // Ceramic cup & dark carafe with subtle brew foam/ripple
+    px(ctx, 16, 33, 8, 6, "#faf6ee");
+    px(ctx, 17, 33, 6, 1, pourFrame === 1 ? "#c88a55" : "#61341f");
+    px(ctx, 34, 32, 12, 7, "#2c2220");
     px(ctx, 36, 33, 8, 5, "#512c1b");
+    px(ctx, 37, 33, 6, 1, pourFrame === 2 ? "#c88a55" : "#784227");
+
     // Stainless drip tray
     px(ctx, 8, 39, 44, 5, "#cfd7e0");
     px(ctx, 10, 41, 40, 2, "#8f9aa6");
+    return canvas;
+  }
+
+  function buildFoodPlate() {
+    // 14x10 pixel-art canteen meal plate for eating animation
+    const { canvas, ctx } = makeCanvas(14, 10);
+    px(ctx, 1, 2, 12, 7, "#4d433d");
+    px(ctx, 2, 3, 10, 5, "#f7f3eb");
+    px(ctx, 3, 4, 8, 3, "#e4dcd0");
+    // Warm golden toasted sandwich / meal + garnish
+    px(ctx, 4, 3, 6, 4, "#c97a38");
+    px(ctx, 5, 3, 4, 3, "#f0b05c");
+    px(ctx, 6, 5, 3, 1, "#d94f3d");
+    px(ctx, 9, 4, 2, 2, "#54a852");
     return canvas;
   }
 
@@ -955,22 +1077,26 @@
   function createSpriteSheet() {
     const avatars = {};
     const avatarTypes = ["female", "male", "nonbinary"];
+    const accessories = ["none", "ribbon", "tie"];
     const dirs = ["down", "up", "left", "right"];
 
     for (const type of avatarTypes) {
       avatars[type] = {};
-      for (const dir of dirs) {
-        avatars[type][dir] = {
-          walk: [
-            drawCharacterFrame(type, dir, "walk", 0),
-            drawCharacterFrame(type, dir, "walk", 1),
-            drawCharacterFrame(type, dir, "walk", 2),
-          ],
-          sit: [
-            drawCharacterFrame(type, dir, "sit", 0),
-            drawCharacterFrame(type, dir, "sit", 1),
-          ],
-        };
+      for (const acc of accessories) {
+        avatars[type][acc] = {};
+        for (const dir of dirs) {
+          avatars[type][acc][dir] = {
+            walk: [
+              drawCharacterFrame(type, dir, "walk", 0, acc),
+              drawCharacterFrame(type, dir, "walk", 1, acc),
+              drawCharacterFrame(type, dir, "walk", 2, acc),
+            ],
+            sit: [
+              drawCharacterFrame(type, dir, "sit", 0, acc),
+              drawCharacterFrame(type, dir, "sit", 1, acc),
+            ],
+          };
+        }
       }
     }
 
@@ -990,7 +1116,11 @@
         e: buildChair("e"),
       },
       coffeeCup: buildCoffeeCup(),
-      coffeeMachines: [buildCoffeeMachine(0), buildCoffeeMachine(1)],
+      foodPlate: buildFoodPlate(),
+      coffeeMachineFrames: [
+        [buildCoffeeMachine(0, 0), buildCoffeeMachine(0, 1), buildCoffeeMachine(0, 2)],
+        [buildCoffeeMachine(1, 0), buildCoffeeMachine(1, 1), buildCoffeeMachine(1, 2)],
+      ],
       notebook: buildNotebook(),
       fridgeYellow: buildFridge("yellow"),
       fridgeBlue: buildFridge("blue"),
@@ -1017,12 +1147,13 @@
 
   const SHEET = createSpriteSheet();
 
-  function drawAvatarPreview(targetCanvas, avatarType, frame = 0) {
+  function drawAvatarPreview(targetCanvas, avatarType, frame = 0, accessory = "none") {
     if (!targetCanvas) return;
     const ctx = targetCanvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
-    const pack = SHEET.avatars[avatarType] || SHEET.avatars.female;
+    const typePack = SHEET.avatars[avatarType] || SHEET.avatars.female;
+    const pack = typePack[accessory] || typePack.none;
     const sprite = pack.down.walk[frame % 3];
     ctx.drawImage(sprite, 0, 0, targetCanvas.width, targetCanvas.height);
   }

@@ -83,6 +83,7 @@
           client_id: this.profile.client_id,
           nickname: this.profile.nickname,
           avatar_type: this.profile.avatar_type,
+          accessory: this.profile.accessory || "none",
         });
         this._startHeartbeat();
       };
@@ -236,15 +237,33 @@
       return this._sendOrQueue({ type: "leave_game", action_seq: actionSeq });
     }
 
-    sendProfileUpdate(nickname, avatarType) {
+    sendGameAction() {
+      return this._sendRaw({ type: "game_action" });
+    }
+
+    sendChat(text) {
+      return this._sendRaw({ type: "chat", text });
+    }
+
+    sendOrderFood(item) {
+      return this._sendOrQueue({ type: "order_food", item });
+    }
+
+    sendPayFood(item) {
+      return this._sendOrQueue({ type: "pay_food", item });
+    }
+
+    sendProfileUpdate(nickname, avatarType, accessory = "none") {
       if (this.profile) {
         this.profile.nickname = nickname;
         this.profile.avatar_type = avatarType;
+        this.profile.accessory = accessory;
       }
       return this._sendRaw({
         type: "profile_update",
         nickname,
         avatar_type: avatarType,
+        accessory,
       });
     }
 

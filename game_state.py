@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from dataclasses import dataclass
+import random
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,15 +24,41 @@ SPAWN_Y = 552.0
 SPAWN_DIR = "left"
 
 VALID_AVATARS = frozenset({"female", "male", "nonbinary"})
+VALID_ACCESSORIES = frozenset({"none", "ribbon", "tie"})
 VALID_DIRS = frozenset({"up", "down", "left", "right"})
 
 POSITION_BROADCAST_INTERVAL = 0.08  # ~12.5 Hz
 CLEANUP_INTERVAL = 3.0
 GHOST_WALK_TIMEOUT_SECONDS = 12
 MAX_STUDY_SECONDS = 8 * 3600  # 8-hour safety cap
+MAX_CHAT_WORDS = 10
+MAX_CHAT_CHARS = 70
+GAME_MATCH_DURATION_SECONDS = 10.0
+EATING_DURATION_SECONDS = 5.0
 NICKNAME_TAKEN_MESSAGE = (
     "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin."
 )
+
+MENU_ITEMS: tuple[str, ...] = (
+    "Simit",
+    "Poğaça",
+    "Börek",
+    "Tost",
+    "Köfte",
+    "Döner",
+    "Adana",
+    "Sucuk Ekmek",
+    "Sosis + Patates",
+    "Kumru",
+    "Soğuk Sandviç",
+    "Ton Balığı",
+    "Ekmek Arası Patates",
+    "Nugget",
+    "Pizza Tost",
+    "Çabuk Çorba",
+    "Türk Kahvesi",
+)
+VALID_MENU_ITEMS = frozenset(MENU_ITEMS)
 
 
 @dataclass(frozen=True)
@@ -152,6 +179,19 @@ GAME_TABLES: dict[str, GameTableDef] = _build_game_tables()
 
 
 @dataclass
+class GameMatchState:
+    """Tracks active 10-second match countdown and sequential turns for a game table."""
+
+    game_id: str
+    active: bool = False
+    started_at: datetime | None = None
+    ends_at: datetime | None = None
+    turn_order: list[str] = field(default_factory=list)
+    turn_index: int = 0
+    task: asyncio.Task[Any] | None = None
+
+
+@dataclass
 class PlayerState:
     """Live in-memory state of a player currently in EKOL."""
 
@@ -161,11 +201,16 @@ class PlayerState:
     x: float
     y: float
     dir: str = SPAWN_DIR
+    accessory: str = "none"
     is_moving: bool = False
     is_studying: bool = False
     seat_id: str | None = None
     study_started_at: datetime | None = None
     total_study_seconds: int = 0
+    order_item: str | None = None
+    order_paid: bool = False
+    is_eating: bool = False
+    eating_ends_at: datetime | None = None
     game_id: str | None = None
     game_slot: int | None = None
     connected: bool = False
@@ -177,6 +222,7 @@ class PlayerState:
             "client_id": self.client_id,
             "nickname": self.nickname,
             "avatar_type": self.avatar_type,
+            "accessory": self.accessory,
             "x": round(self.x, 1),
             "y": round(self.y, 1),
             "dir": self.dir,
@@ -185,6 +231,10 @@ class PlayerState:
             "seat_id": self.seat_id,
             "study_started_at": db.to_utc_iso(self.study_started_at),
             "total_study_seconds": self.total_study_seconds,
+            "order_item": self.order_item,
+            "order_paid": self.order_paid,
+            "is_eating": self.is_eating,
+            "eating_ends_at": db.to_utc_iso(self.eating_ends_at),
             "game_id": self.game_id,
             "game_slot": self.game_slot,
             "connected": self.connected,
@@ -209,6 +259,12 @@ def sanitize_avatar(raw: Any) -> str:
     """Validate avatar_type against supported pixel-art characters."""
     val = str(raw or "").strip().lower()
     return val if val in VALID_AVATARS else "female"
+
+
+def sanitize_accessory(raw: Any) -> str:
+    """Validate optional wearable accessory."""
+    val = str(raw or "").strip().lower()
+    return val if val in VALID_ACCESSORIES else "none"
 
 
 def sanitize_dir(raw: Any) -> str:
@@ -236,6 +292,10 @@ class ConnectionManager:
         self.players: dict[str, PlayerState] = {}
         self.sockets: dict[str, WebSocket] = {}
         self.dirty_positions: set[str] = set()
+        self.game_matches: dict[str, GameMatchState] = {
+            gid: GameMatchState(game_id=gid) for gid in GAME_TABLES
+        }
+        self._eating_tasks: dict[str, asyncio.Task[Any]] = {}
         self._lock = asyncio.Lock()
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
@@ -249,13 +309,67 @@ class ConnectionManager:
         ]
 
     async def stop_background_tasks(self) -> None:
-        """Cancel background loops cleanly on app shutdown."""
-        tasks = self._bg_tasks
+        """Cancel background loops, eating timers, and match timers on shutdown."""
+        tasks = list(self._bg_tasks)
         self._bg_tasks = []
+        for task in self._eating_tasks.values():
+            tasks.append(task)
+        self._eating_tasks.clear()
+        for match in self.game_matches.values():
+            if match.task is not None:
+                tasks.append(match.task)
+                match.task = None
+            match.active = False
+            match.started_at = None
+            match.ends_at = None
+            match.turn_order.clear()
+            match.turn_index = 0
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    def get_match_public_dict(self, game_id: str) -> dict[str, Any]:
+        """Serialize current match state (countdown + turn order) for a game table."""
+        match = self.game_matches.get(game_id)
+        if match is None:
+            return {
+                "game_id": game_id,
+                "active": False,
+                "ends_at": None,
+                "turn_client_id": None,
+                "turn_nickname": None,
+                "participants": [],
+            }
+        # Keep only currently present participants in turn_order
+        active_order = [
+            cid
+            for cid in match.turn_order
+            if (p := self.players.get(cid)) is not None and p.game_id == game_id
+        ]
+        match.turn_order = active_order
+        turn_client_id: str | None = None
+        turn_nickname: str | None = None
+        if active_order:
+            idx = match.turn_index % len(active_order)
+            match.turn_index = idx
+            turn_client_id = active_order[idx]
+            turn_player = self.players.get(turn_client_id)
+            turn_nickname = turn_player.nickname if turn_player else None
+        else:
+            match.turn_index = 0
+        return {
+            "game_id": game_id,
+            "active": match.active,
+            "ends_at": db.to_utc_iso(match.ends_at),
+            "turn_client_id": turn_client_id,
+            "turn_nickname": turn_nickname,
+            "participants": list(active_order),
+        }
+
+    def get_game_matches_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Serialize match states for all billiards/foosball tables."""
+        return {gid: self.get_match_public_dict(gid) for gid in GAME_TABLES}
 
     def get_counts(self) -> dict[str, int]:
         """Return online (visible in EKOL) and actively studying counts."""
@@ -322,6 +436,7 @@ class ConnectionManager:
                         client_id=user.client_id,
                         nickname=sanitize_nickname(user.nickname),
                         avatar_type=sanitize_avatar(user.avatar_type),
+                        accessory=sanitize_accessory(getattr(user, "accessory", "none")),
                         x=seat.sit_x,
                         y=seat.sit_y,
                         dir=seat.sit_dir,
@@ -370,6 +485,8 @@ class ConnectionManager:
 
         nickname = sanitize_nickname(data.get("nickname"))
         avatar_type = sanitize_avatar(data.get("avatar_type"))
+        has_accessory = "accessory" in data
+        accessory = sanitize_accessory(data.get("accessory"))
         now = db.utc_now()
 
         old_ws: WebSocket | None = None
@@ -395,6 +512,7 @@ class ConnectionManager:
                         client_id=client_id,
                         nickname=nickname,
                         avatar_type=avatar_type,
+                        accessory=accessory,
                         total_study_seconds=0,
                         last_seen=now,
                     )
@@ -402,6 +520,10 @@ class ConnectionManager:
                 else:
                     user.nickname = nickname
                     user.avatar_type = avatar_type
+                    if has_accessory:
+                        user.accessory = accessory
+                    else:
+                        accessory = sanitize_accessory(getattr(user, "accessory", "none"))
                     user.last_seen = now
 
                 active = await session.get(db.ActiveSession, client_id)
@@ -430,6 +552,7 @@ class ConnectionManager:
             if existing is not None:
                 existing.nickname = nickname
                 existing.avatar_type = avatar_type
+                existing.accessory = accessory
                 existing.connected = True
                 existing.disconnected_at = None
                 existing.total_study_seconds = total_study_seconds
@@ -449,6 +572,7 @@ class ConnectionManager:
                     client_id=client_id,
                     nickname=nickname,
                     avatar_type=avatar_type,
+                    accessory=accessory,
                     x=seat.sit_x,
                     y=seat.sit_y,
                     dir=seat.sit_dir,
@@ -466,6 +590,7 @@ class ConnectionManager:
                     client_id=client_id,
                     nickname=nickname,
                     avatar_type=avatar_type,
+                    accessory=accessory,
                     x=SPAWN_X,
                     y=SPAWN_Y,
                     dir=SPAWN_DIR,
@@ -481,6 +606,7 @@ class ConnectionManager:
 
             snapshot_players = [p.to_public_dict() for p in self.players.values()]
             counts = self.get_counts()
+            game_matches = self.get_game_matches_snapshot()
 
         if old_ws is not None and old_ws is not websocket:
             with contextlib.suppress(Exception):
@@ -494,6 +620,7 @@ class ConnectionManager:
                 "server_time": db.to_utc_iso(now),
                 "players": snapshot_players,
                 "counts": counts,
+                "game_matches": game_matches,
             },
         )
         await self.broadcast(
@@ -509,7 +636,12 @@ class ConnectionManager:
     async def handle_move(self, client_id: str, data: dict[str, Any]) -> None:
         """Update walking player's coordinates and queue for ~12Hz broadcast."""
         player = self.players.get(client_id)
-        if player is None or player.is_studying or player.game_id is not None:
+        if (
+            player is None
+            or player.is_studying
+            or player.is_eating
+            or player.game_id is not None
+        ):
             return
         nx, ny = clamp_coords(data.get("x"), data.get("y"))
         player.x = nx
@@ -517,6 +649,142 @@ class ConnectionManager:
         player.dir = sanitize_dir(data.get("dir"))
         player.is_moving = bool(data.get("is_moving", False))
         self.dirty_positions.add(client_id)
+
+    async def handle_chat(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any]
+    ) -> None:
+        """Validate <=10-word chat message and broadcast to room."""
+        raw = str(data.get("text") or "").strip()
+        clean = " ".join(raw.split())
+        if not clean:
+            return
+        words = clean.split(" ")
+        if len(words) > MAX_CHAT_WORDS or len(clean) > MAX_CHAT_CHARS:
+            await self.send_personal(
+                websocket,
+                {
+                    "type": "error",
+                    "code": "CHAT_TOO_LONG",
+                    "message": "Mesaj en fazla 10 kelime (70 karakter) olabilir.",
+                },
+            )
+            return
+        player = self.players.get(client_id)
+        if player is None:
+            return
+        now = db.utc_now()
+        await self.broadcast(
+            {
+                "type": "chat_message",
+                "client_id": client_id,
+                "nickname": player.nickname,
+                "text": clean,
+                "ts": db.to_utc_iso(now),
+            }
+        )
+
+    async def handle_order_food(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any]
+    ) -> None:
+        """Assign an unpaid canteen menu order to a walking player."""
+        item = str(data.get("item") or "").strip()
+        if item not in VALID_MENU_ITEMS:
+            await self.send_personal(
+                websocket,
+                {"type": "error", "message": "Geçersiz menü seçimi."},
+            )
+            return
+        async with self._lock:
+            player = self.players.get(client_id)
+            if player is None:
+                return
+            if player.is_studying or player.is_eating or player.game_id is not None:
+                await self.send_personal(
+                    websocket,
+                    {"type": "error", "message": "Sipariş vermek için önce ayağa kalkmalısın."},
+                )
+                return
+            player.order_item = item
+            player.order_paid = False
+        await self.broadcast(
+            {
+                "type": "player_order_updated",
+                "client_id": client_id,
+                "order_item": item,
+                "order_paid": False,
+            }
+        )
+
+    async def handle_pay_food(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any]
+    ) -> None:
+        """Mark a player's ordered canteen item as paid at the cashier."""
+        requested_item = str(data.get("item") or "").strip()
+        async with self._lock:
+            player = self.players.get(client_id)
+            if player is None:
+                return
+            if not player.order_item:
+                await self.send_personal(
+                    websocket,
+                    {"type": "error", "message": "Ödenecek aktif bir siparişin yok."},
+                )
+                return
+            if requested_item and requested_item != player.order_item:
+                await self.send_personal(
+                    websocket,
+                    {"type": "error", "message": "Sipariş ettiğin ürünle eşleşmiyor."},
+                )
+                return
+            if player.order_paid:
+                return
+            player.order_paid = True
+            paid_item = player.order_item
+        await self.broadcast(
+            {
+                "type": "player_order_updated",
+                "client_id": client_id,
+                "order_item": paid_item,
+                "order_paid": True,
+            }
+        )
+
+    async def _finish_eating_after(
+        self, client_id: str, seat_id: str, delay_seconds: float
+    ) -> None:
+        """Auto-stand a player after they finish eating their paid food at a table."""
+        try:
+            await asyncio.sleep(delay_seconds)
+        except asyncio.CancelledError:
+            return
+
+        event: dict[str, Any] | None = None
+        async with self._lock:
+            self._eating_tasks.pop(client_id, None)
+            player = self.players.get(client_id)
+            if player is None or not player.is_eating or player.seat_id != seat_id:
+                return
+            seat = SEATS.get(seat_id)
+            stand_x = seat.stand_x if seat else player.x
+            stand_y = seat.stand_y if seat else player.y
+            player.is_eating = False
+            player.eating_ends_at = None
+            player.order_item = None
+            player.order_paid = False
+            player.seat_id = None
+            player.x = stand_x
+            player.y = stand_y
+            player.is_moving = False
+            self.dirty_positions.discard(client_id)
+            event = {
+                "type": "player_eating_finished",
+                "client_id": client_id,
+                "x": round(stand_x, 1),
+                "y": round(stand_y, 1),
+                "dir": player.dir,
+            }
+        if event is not None:
+            await self.broadcast(event)
 
     async def handle_sit(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]
@@ -571,12 +839,12 @@ class ConnectionManager:
                 )
                 return
 
-            if player.is_studying:
+            if player.is_studying or player.is_eating:
                 await self.send_personal(
                     websocket,
                     {
                         "type": "sit_rejected",
-                        "message": "Zaten bir masada çalışıyorsun.",
+                        "message": "Zaten bir masada oturuyorsun.",
                         "action_seq": action_seq,
                     },
                 )
@@ -594,51 +862,106 @@ class ConnectionManager:
                     )
                     return
 
-            async with db.async_session_factory() as session:
-                occupant = (
-                    await session.execute(
-                        select(db.ActiveSession).where(db.ActiveSession.seat_id == seat_id)
-                    )
-                ).scalar_one_or_none()
-                if occupant is not None and occupant.client_id != client_id:
-                    await self.send_personal(
-                        websocket,
-                        {
-                            "type": "sit_rejected",
-                            "message": "Bu sandalye şu an dolu!",
-                            "action_seq": action_seq,
-                        },
-                    )
-                    return
+            # If player carries paid canteen food, run eating mode instead of study timer
+            if player.order_item and player.order_paid:
+                async with db.async_session_factory() as session:
+                    occupant = (
+                        await session.execute(
+                            select(db.ActiveSession).where(db.ActiveSession.seat_id == seat_id)
+                        )
+                    ).scalar_one_or_none()
+                    if occupant is not None and occupant.client_id != client_id:
+                        await self.send_personal(
+                            websocket,
+                            {
+                                "type": "sit_rejected",
+                                "message": "Bu sandalye şu an dolu!",
+                                "action_seq": action_seq,
+                            },
+                        )
+                        return
 
-                existing_active = await session.get(db.ActiveSession, client_id)
-                if existing_active is None:
-                    existing_active = db.ActiveSession(
-                        client_id=client_id,
-                        seat_id=seat_id,
-                        started_at=now,
-                        is_studying=True,
-                    )
-                    session.add(existing_active)
-                else:
-                    existing_active.seat_id = seat_id
-                    existing_active.started_at = now
-                    existing_active.is_studying = True
+                prev_task = self._eating_tasks.pop(client_id, None)
+                if prev_task is not None:
+                    prev_task.cancel()
 
-                user = await session.get(db.User, client_id)
-                if user is not None:
-                    user.last_seen = now
-                await session.commit()
+                eat_ends = now + timedelta(seconds=EATING_DURATION_SECONDS)
+                player.is_eating = True
+                player.seat_id = seat.seat_id
+                player.eating_ends_at = eat_ends
+                player.x = seat.sit_x
+                player.y = seat.sit_y
+                player.dir = seat.sit_dir
+                player.is_moving = False
+                self.dirty_positions.discard(client_id)
+                food_item = player.order_item
+                self._eating_tasks[client_id] = asyncio.create_task(
+                    self._finish_eating_after(client_id, seat.seat_id, EATING_DURATION_SECONDS),
+                    name=f"ekol-eat-{client_id}",
+                )
+                eat_payload = {
+                    "type": "player_eating_started",
+                    "client_id": client_id,
+                    "seat_id": seat.seat_id,
+                    "x": seat.sit_x,
+                    "y": seat.sit_y,
+                    "dir": seat.sit_dir,
+                    "order_item": food_item,
+                    "eating_ends_at": db.to_utc_iso(eat_ends),
+                    "server_time": db.to_utc_iso(now),
+                    "action_seq": action_seq,
+                }
+            else:
+                eat_payload = None
+                async with db.async_session_factory() as session:
+                    occupant = (
+                        await session.execute(
+                            select(db.ActiveSession).where(db.ActiveSession.seat_id == seat_id)
+                        )
+                    ).scalar_one_or_none()
+                    if occupant is not None and occupant.client_id != client_id:
+                        await self.send_personal(
+                            websocket,
+                            {
+                                "type": "sit_rejected",
+                                "message": "Bu sandalye şu an dolu!",
+                                "action_seq": action_seq,
+                            },
+                        )
+                        return
 
-            player.is_studying = True
-            player.seat_id = seat.seat_id
-            player.study_started_at = now
-            player.x = seat.sit_x
-            player.y = seat.sit_y
-            player.dir = seat.sit_dir
-            player.is_moving = False
-            self.dirty_positions.discard(client_id)
-            counts = self.get_counts()
+                    existing_active = await session.get(db.ActiveSession, client_id)
+                    if existing_active is None:
+                        existing_active = db.ActiveSession(
+                            client_id=client_id,
+                            seat_id=seat_id,
+                            started_at=now,
+                            is_studying=True,
+                        )
+                        session.add(existing_active)
+                    else:
+                        existing_active.seat_id = seat_id
+                        existing_active.started_at = now
+                        existing_active.is_studying = True
+
+                    user = await session.get(db.User, client_id)
+                    if user is not None:
+                        user.last_seen = now
+                    await session.commit()
+
+                player.is_studying = True
+                player.seat_id = seat.seat_id
+                player.study_started_at = now
+                player.x = seat.sit_x
+                player.y = seat.sit_y
+                player.dir = seat.sit_dir
+                player.is_moving = False
+                self.dirty_positions.discard(client_id)
+                counts = self.get_counts()
+
+        if eat_payload is not None:
+            await self.broadcast(eat_payload)
+            return
 
         await self.broadcast(
             {
@@ -720,7 +1043,7 @@ class ConnectionManager:
     async def handle_stand(
         self, client_id: str, data: dict[str, Any] | None = None
     ) -> None:
-        """End a player's active study session and return them to standing state."""
+        """End a player's active study (or eating) session and return to standing state."""
         now = db.utc_now()
         action_seq = (data or {}).get("action_seq")
         event: dict[str, Any] | None = None
@@ -728,10 +1051,118 @@ class ConnectionManager:
             player = self.players.get(client_id)
             if player is None:
                 return
-            event = await self._finish_study_session_locked(player, now, reason="manual")
+            if player.is_eating:
+                task = self._eating_tasks.pop(client_id, None)
+                if task is not None:
+                    task.cancel()
+                seat = SEATS.get(player.seat_id or "")
+                stand_x = seat.stand_x if seat else player.x
+                stand_y = seat.stand_y if seat else player.y
+                player.is_eating = False
+                player.eating_ends_at = None
+                player.order_item = None
+                player.order_paid = False
+                player.seat_id = None
+                player.x = stand_x
+                player.y = stand_y
+                player.is_moving = False
+                self.dirty_positions.discard(client_id)
+                event = {
+                    "type": "player_eating_finished",
+                    "client_id": client_id,
+                    "x": round(stand_x, 1),
+                    "y": round(stand_y, 1),
+                    "dir": player.dir,
+                    "action_seq": action_seq,
+                }
+            else:
+                event = await self._finish_study_session_locked(player, now, reason="manual")
         if event is not None:
             event["action_seq"] = action_seq
             await self.broadcast(event)
+
+    def _start_game_match_locked(self, game_id: str, now: datetime) -> None:
+        """Start a 10-second match countdown timer for a game table. Caller holds _lock."""
+        match = self.game_matches.get(game_id)
+        if match is None:
+            return
+        if match.task is not None:
+            match.task.cancel()
+            match.task = None
+        match.active = True
+        match.started_at = now
+        match.ends_at = now + timedelta(seconds=GAME_MATCH_DURATION_SECONDS)
+        match.task = asyncio.create_task(
+            self._finish_game_match_after(game_id, GAME_MATCH_DURATION_SECONDS),
+            name=f"ekol-match-{game_id}",
+        )
+
+    async def _finish_game_match_after(self, game_id: str, delay_seconds: float) -> None:
+        """End a 10-second game match, randomly pick winning team, and broadcast result."""
+        try:
+            await asyncio.sleep(delay_seconds)
+        except asyncio.CancelledError:
+            return
+
+        payload: dict[str, Any] | None = None
+        async with self._lock:
+            match = self.game_matches.get(game_id)
+            if match is None or not match.active:
+                return
+            match.active = False
+            match.started_at = None
+            match.ends_at = None
+            match.task = None
+
+            participants = [
+                p
+                for p in self.players.values()
+                if p.game_id == game_id
+            ]
+            gt = GAME_TABLES.get(game_id)
+            label = gt.label if gt else "Oyun"
+            if participants:
+                if len(participants) == 1:
+                    chosen = [participants[0]]
+                    winner_text = f"{chosen[0].nickname} kazandı!"
+                else:
+                    chosen = random.sample(participants, 2)
+                    winner_text = f"{chosen[0].nickname} ve {chosen[1].nickname} kazandı!"
+                payload = {
+                    "type": "game_match_ended",
+                    "game_id": game_id,
+                    "label": label,
+                    "winners": [
+                        {"client_id": p.client_id, "nickname": p.nickname}
+                        for p in chosen
+                    ],
+                    "message": winner_text,
+                    "match": self.get_match_public_dict(game_id),
+                }
+
+        if payload is not None:
+            await self.broadcast(payload)
+
+    def _remove_player_from_match_locked(self, client_id: str, game_id: str) -> None:
+        """Remove a player from game match turn_order and cancel timer if table empties."""
+        match = self.game_matches.get(game_id)
+        if match is None:
+            return
+        if client_id in match.turn_order:
+            idx = match.turn_order.index(client_id)
+            match.turn_order.remove(client_id)
+            if match.turn_order and idx < match.turn_index:
+                match.turn_index = max(0, match.turn_index - 1)
+        if match.turn_order:
+            match.turn_index %= len(match.turn_order)
+        else:
+            match.turn_index = 0
+            if match.task is not None:
+                match.task.cancel()
+                match.task = None
+            match.active = False
+            match.started_at = None
+            match.ends_at = None
 
     async def handle_play(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]
@@ -757,16 +1188,17 @@ class ConnectionManager:
             )
             return
 
+        now = db.utc_now()
         async with self._lock:
             player = self.players.get(client_id)
             if player is None:
                 return
-            if player.is_studying:
+            if player.is_studying or player.is_eating:
                 await self.send_personal(
                     websocket,
                     {
                         "type": "play_rejected",
-                        "message": "Oynamak için önce çalışma masasından kalkmalısın.",
+                        "message": "Oynamak için önce masadan kalkmalısın.",
                         "action_seq": action_seq,
                     },
                 )
@@ -785,6 +1217,8 @@ class ConnectionManager:
                         "y": slot.play_y,
                         "dir": slot.play_dir,
                         "table_count": table_count,
+                        "match": self.get_match_public_dict(game_id),
+                        "server_time": db.to_utc_iso(now),
                         "action_seq": action_seq,
                     },
                 )
@@ -829,7 +1263,16 @@ class ConnectionManager:
             player.dir = chosen_slot.play_dir
             player.is_moving = False
             self.dirty_positions.discard(client_id)
+
+            match = self.game_matches.get(game_id)
+            if match is not None:
+                if client_id not in match.turn_order:
+                    match.turn_order.append(client_id)
+                if not match.active:
+                    self._start_game_match_locked(game_id, now)
+
             table_count = sum(1 for p in self.players.values() if p.game_id == game_id)
+            match_snapshot = self.get_match_public_dict(game_id)
 
         await self.broadcast(
             {
@@ -841,6 +1284,8 @@ class ConnectionManager:
                 "y": chosen_slot.play_y,
                 "dir": chosen_slot.play_dir,
                 "table_count": table_count,
+                "match": match_snapshot,
+                "server_time": db.to_utc_iso(now),
                 "action_seq": action_seq,
             }
         )
@@ -871,6 +1316,7 @@ class ConnectionManager:
             player.y = stand_y
             player.is_moving = False
             self.dirty_positions.discard(client_id)
+            self._remove_player_from_match_locked(client_id, left_game_id)
             table_count = sum(1 for p in self.players.values() if p.game_id == left_game_id)
             event = {
                 "type": "player_left_game",
@@ -880,17 +1326,77 @@ class ConnectionManager:
                 "y": round(stand_y, 1),
                 "dir": player.dir,
                 "table_count": table_count,
+                "match": self.get_match_public_dict(left_game_id),
                 "action_seq": action_seq,
             }
         if event is not None:
             await self.broadcast(event)
 
+    async def handle_game_action(
+        self, websocket: WebSocket, client_id: str, data: dict[str, Any]
+    ) -> None:
+        """Handle 'Çevir!' (foosball) or 'Dağıt!' (billiards) mini-game trigger."""
+        now = db.utc_now()
+        payload: dict[str, Any] | None = None
+        async with self._lock:
+            player = self.players.get(client_id)
+            if player is None or not player.game_id:
+                return
+            game_id = player.game_id
+            gt = GAME_TABLES.get(game_id)
+            match = self.game_matches.get(game_id)
+            if gt is None or match is None:
+                return
+
+            if client_id not in match.turn_order:
+                match.turn_order.append(client_id)
+
+            if gt.kind == "billiards":
+                snapshot_before = self.get_match_public_dict(game_id)
+                turn_id = snapshot_before["turn_client_id"]
+                if turn_id is not None and turn_id != client_id:
+                    turn_nick = snapshot_before["turn_nickname"] or "diğer oyuncu"
+                    await self.send_personal(
+                        websocket,
+                        {
+                            "type": "error",
+                            "code": "NOT_YOUR_TURN",
+                            "message": f"Sıra şu an {turn_nick} adlı oyuncuda!",
+                        },
+                    )
+                    return
+                if not match.active:
+                    self._start_game_match_locked(game_id, now)
+                if match.turn_order:
+                    match.turn_index = (match.turn_index + 1) % len(match.turn_order)
+                kind = "billiards_shot"
+            else:
+                if not match.active:
+                    self._start_game_match_locked(game_id, now)
+                kind = "foosball_spin"
+
+            match_snapshot = self.get_match_public_dict(game_id)
+            payload = {
+                "type": "game_action_fx",
+                "game_id": game_id,
+                "kind": kind,
+                "actor_id": client_id,
+                "actor_nickname": player.nickname,
+                "match": match_snapshot,
+                "server_time": db.to_utc_iso(now),
+            }
+
+        if payload is not None:
+            await self.broadcast(payload)
+
     async def handle_profile_update(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]
     ) -> None:
-        """Update player's nickname and avatar in memory and database."""
+        """Update player's nickname, avatar, and accessory in memory and database."""
         nickname = sanitize_nickname(data.get("nickname"))
         avatar_type = sanitize_avatar(data.get("avatar_type"))
+        has_accessory = "accessory" in data
+        accessory = sanitize_accessory(data.get("accessory"))
         now = db.utc_now()
 
         async with self._lock:
@@ -907,14 +1413,18 @@ class ConnectionManager:
                     },
                 )
                 return
+            if not has_accessory:
+                accessory = player.accessory
             player.nickname = nickname
             player.avatar_type = avatar_type
+            player.accessory = accessory
 
             async with db.async_session_factory() as session:
                 user = await session.get(db.User, client_id)
                 if user is not None:
                     user.nickname = nickname
                     user.avatar_type = avatar_type
+                    user.accessory = accessory
                     user.last_seen = now
                     await session.commit()
 
@@ -924,6 +1434,7 @@ class ConnectionManager:
                 "client_id": client_id,
                 "nickname": nickname,
                 "avatar_type": avatar_type,
+                "accessory": accessory,
             }
         )
 
@@ -931,18 +1442,35 @@ class ConnectionManager:
         """Cleanly exit EKOL when user clicks 'Çık', clearing any active seat."""
         now = db.utc_now()
         stood_event: dict[str, Any] | None = None
+        left_game_event: dict[str, Any] | None = None
         counts: dict[str, int]
         removed = False
 
         async with self._lock:
+            eat_task = self._eating_tasks.pop(client_id, None)
+            if eat_task is not None:
+                eat_task.cancel()
             player = self.players.get(client_id)
             if player is not None:
                 if player.is_studying:
                     stood_event = await self._finish_study_session_locked(
                         player, now, reason="leave"
                     )
-                player.game_id = None
-                player.game_slot = None
+                if player.game_id:
+                    gid = player.game_id
+                    player.game_id = None
+                    player.game_slot = None
+                    self._remove_player_from_match_locked(client_id, gid)
+                    left_game_event = {
+                        "type": "player_left_game",
+                        "client_id": client_id,
+                        "game_id": gid,
+                        "x": round(player.x, 1),
+                        "y": round(player.y, 1),
+                        "dir": player.dir,
+                        "table_count": sum(1 for p in self.players.values() if p.game_id == gid),
+                        "match": self.get_match_public_dict(gid),
+                    }
                 self.players.pop(client_id, None)
                 removed = True
             else:
@@ -960,6 +1488,8 @@ class ConnectionManager:
 
         if stood_event is not None:
             await self.broadcast(stood_event)
+        if left_game_event is not None:
+            await self.broadcast(left_game_event)
         if removed:
             await self.broadcast(
                 {
@@ -1006,7 +1536,7 @@ class ConnectionManager:
                         if stood is not None:
                             stood_events.append(stood)
 
-                # 2. Remove disconnected walking (non-studying) players after 15s
+                # 2. Remove disconnected walking (non-studying) players after 12s
                 if (
                     not player.connected
                     and not player.is_studying
@@ -1014,6 +1544,14 @@ class ConnectionManager:
                     and (current_time - player.disconnected_at).total_seconds()
                     >= GHOST_WALK_TIMEOUT_SECONDS
                 ):
+                    eat_task = self._eating_tasks.pop(cid, None)
+                    if eat_task is not None:
+                        eat_task.cancel()
+                    if player.game_id:
+                        gid = player.game_id
+                        player.game_id = None
+                        player.game_slot = None
+                        self._remove_player_from_match_locked(cid, gid)
                     self.players.pop(cid, None)
                     self.dirty_positions.discard(cid)
                     left_events.append(
@@ -1039,7 +1577,12 @@ class ConnectionManager:
             updates: list[dict[str, Any]] = []
             for cid in list(self.dirty_positions):
                 player = self.players.get(cid)
-                if player is not None and not player.is_studying and player.game_id is None:
+                if (
+                    player is not None
+                    and not player.is_studying
+                    and not player.is_eating
+                    and player.game_id is None
+                ):
                     updates.append(
                         {
                             "client_id": cid,

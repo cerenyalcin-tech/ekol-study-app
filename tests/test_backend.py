@@ -16,12 +16,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import db  # noqa: E402
+import game_state  # noqa: E402
 import main as ekol_main  # noqa: E402
 from game_state import (  # noqa: E402
     GAME_TABLES,
     GHOST_WALK_TIMEOUT_SECONDS,
     MAX_STUDY_SECONDS,
+    MENU_ITEMS,
     SEATS,
+    GameMatchState,
 )
 
 
@@ -33,6 +36,10 @@ def test_client(tmp_path: Path):
     ekol_main.manager.players.clear()
     ekol_main.manager.sockets.clear()
     ekol_main.manager.dirty_positions.clear()
+    ekol_main.manager._eating_tasks.clear()
+    ekol_main.manager.game_matches = {
+        gid: GameMatchState(game_id=gid) for gid in GAME_TABLES
+    }
 
     with TestClient(ekol_main.app) as client:
         yield client
@@ -391,3 +398,196 @@ def test_unique_case_insensitive_nicknames(test_client: TestClient):
         )
         state = ws1_re.receive_json()
         assert state["type"] == "room_state"
+
+
+def test_accessory_persistence_and_chat_word_limit(test_client: TestClient):
+    """Verify wearable accessory syncs & persists and chat enforces max 10 words."""
+    with test_client.websocket_connect("/ws") as ws1, test_client.websocket_connect("/ws") as ws2:
+        ws1.send_json(
+            {
+                "type": "join",
+                "client_id": "acc-1",
+                "nickname": "Selin",
+                "avatar_type": "female",
+                "accessory": "ribbon",
+            }
+        )
+        room1 = ws1.receive_json()
+        assert room1["players"][0]["accessory"] == "ribbon"
+
+        ws2.send_json(
+            {
+                "type": "join",
+                "client_id": "acc-2",
+                "nickname": "Bora",
+                "avatar_type": "nonbinary",
+                "accessory": "tie",
+            }
+        )
+        room2 = ws2.receive_json()
+        selin = next(p for p in room2["players"] if p["client_id"] == "acc-1")
+        assert selin["accessory"] == "ribbon"
+        ws1.receive_json()  # player_joined
+
+        # Update accessory via profile_update
+        ws2.send_json(
+            {
+                "type": "profile_update",
+                "nickname": "Bora",
+                "avatar_type": "nonbinary",
+                "accessory": "none",
+            }
+        )
+        upd1 = ws1.receive_json()
+        upd2 = ws2.receive_json()
+        assert upd1["type"] == "player_updated"
+        assert upd1["accessory"] == "none"
+        assert upd2["accessory"] == "none"
+
+        # REST check returns persisted accessory
+        r_user = test_client.get("/api/user/acc-1")
+        assert r_user.status_code == 200
+        assert r_user.json()["accessory"] == "ribbon"
+
+        # Chat: >10 words rejected
+        ws1.send_json(
+            {"type": "chat", "text": "bir iki üç dört beş altı yedi sekiz dokuz on onbir"}
+        )
+        err = ws1.receive_json()
+        assert err["type"] == "error"
+        assert err["code"] == "CHAT_TOO_LONG"
+
+        # Chat: <=10 words broadcasts cleanly
+        ws1.send_json({"type": "chat", "text": "Herkese iyi çalışmalar arkadaşlar!"})
+        c1 = ws1.receive_json()
+        c2 = ws2.receive_json()
+        assert c1["type"] == "chat_message"
+        assert c1["text"] == "Herkese iyi çalışmalar arkadaşlar!"
+        assert c2["nickname"] == "Selin"
+
+
+def test_canteen_order_pay_eat_and_autostand_flow(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify full food order -> cashier pay -> table eating -> auto-stand -> normal study."""
+    import time
+
+    assert len(MENU_ITEMS) == 17
+    monkeypatch.setattr(game_state, "EATING_DURATION_SECONDS", 0.25)
+
+    with test_client.websocket_connect("/ws") as ws1:
+        ws1.send_json(
+            {"type": "join", "client_id": "eat-1", "nickname": "Eylül", "avatar_type": "female"}
+        )
+        ws1.receive_json()
+
+        # 1. Order Tost at Food Window
+        ws1.send_json({"type": "order_food", "item": "Tost"})
+        ordered = ws1.receive_json()
+        assert ordered["type"] == "player_order_updated"
+        assert ordered["order_item"] == "Tost"
+        assert ordered["order_paid"] is False
+
+        # 2. Pay at Cashier
+        ws1.send_json({"type": "pay_food", "item": "Tost"})
+        paid = ws1.receive_json()
+        assert paid["type"] == "player_order_updated"
+        assert paid["order_item"] == "Tost"
+        assert paid["order_paid"] is True
+
+        # 3. Sit with paid food -> enters eating mode (NOT study session)
+        ws1.send_json({"type": "sit", "seat_id": "t03_tl", "action_seq": 3})
+        eating = ws1.receive_json()
+        assert eating["type"] == "player_eating_started"
+        assert eating["order_item"] == "Tost"
+        assert ekol_main.manager.players["eat-1"].is_studying is False
+        assert ekol_main.manager.players["eat-1"].is_eating is True
+
+        # 4. Auto-stand after eating finishes
+        time.sleep(0.35)
+        finished = ws1.receive_json()
+        assert finished["type"] == "player_eating_finished"
+        assert ekol_main.manager.players["eat-1"].is_eating is False
+        assert ekol_main.manager.players["eat-1"].order_item is None
+
+        # 5. Sitting again now starts a normal study session
+        ws1.send_json({"type": "sit", "seat_id": "t03_tl", "action_seq": 4})
+        sat = ws1.receive_json()
+        assert sat["type"] == "player_sat"
+        assert ekol_main.manager.players["eat-1"].is_studying is True
+
+
+def test_billiards_turns_foosball_spin_and_winner_announcement(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify billiards turn rotation, foosball spin, and 10s match winner announcement."""
+    import time
+
+    monkeypatch.setattr(game_state, "GAME_MATCH_DURATION_SECONDS", 0.25)
+
+    with test_client.websocket_connect("/ws") as ws1, test_client.websocket_connect("/ws") as ws2:
+        ws1.send_json(
+            {"type": "join", "client_id": "gm-1", "nickname": "Ceren", "avatar_type": "female"}
+        )
+        ws1.receive_json()
+        ws2.send_json(
+            {"type": "join", "client_id": "gm-2", "nickname": "Beyza", "avatar_type": "female"}
+        )
+        ws2.receive_json()
+        ws1.receive_json()  # player_joined
+
+        # Join Billiards
+        ws1.send_json({"type": "play", "game_id": "billiards_1"})
+        p1 = ws1.receive_json()
+        ws2.receive_json()
+        assert p1["match"]["turn_client_id"] == "gm-1"
+
+        ws2.send_json({"type": "play", "game_id": "billiards_1"})
+        ws1.receive_json()
+        ws2.receive_json()
+
+        # gm-2 shooting out of turn -> rejected
+        ws2.send_json({"type": "game_action"})
+        turn_err = ws2.receive_json()
+        assert turn_err["type"] == "error"
+        assert turn_err["code"] == "NOT_YOUR_TURN"
+
+        # gm-1 shoots -> billiards_shot FX + turn advances to gm-2
+        ws1.send_json({"type": "game_action"})
+        fx1 = ws1.receive_json()
+        fx2 = ws2.receive_json()
+        assert fx1["type"] == "game_action_fx"
+        assert fx1["kind"] == "billiards_shot"
+        assert fx1["match"]["turn_client_id"] == "gm-2"
+        assert fx2["kind"] == "billiards_shot"
+
+        # Wait for 10s (0.25s) match end -> random 2-player team wins
+        time.sleep(0.35)
+        end1 = ws1.receive_json()
+        end2 = ws2.receive_json()
+        assert end1["type"] == "game_match_ended"
+        assert end2["type"] == "game_match_ended"
+        assert "kazandı!" in end1["message"]
+        assert "ve" in end1["message"]
+
+        # Foosball spin test (solo player)
+        ws1.send_json({"type": "leave_game"})
+        ws1.receive_json()
+        ws2.receive_json()
+
+        ws1.send_json({"type": "play", "game_id": "foosball_1"})
+        ws1.receive_json()
+        ws2.receive_json()
+
+        ws1.send_json({"type": "game_action"})
+        spin1 = ws1.receive_json()
+        spin2 = ws2.receive_json()
+        assert spin1["type"] == "game_action_fx"
+        assert spin1["kind"] == "foosball_spin"
+        assert spin2["kind"] == "foosball_spin"
+
+        time.sleep(0.35)
+        solo_end = ws1.receive_json()
+        ws2.receive_json()
+        assert solo_end["type"] == "game_match_ended"
+        assert solo_end["message"] == "Ceren kazandı!"

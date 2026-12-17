@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/css/style.css?v=8" />
+  <link rel="stylesheet" href="/static/css/style.css?v=9" />
 </head>
 <body>
   <!-- Fullscreen Pixel-Art Cafeteria Canvas -->
@@ -31,6 +31,8 @@
           <span class="pulse-dot"></span>
           <span id="study-timer-text">Çalışıyor • 00:00:00</span>
         </div>
+        <div id="order-status-pill" class="pill order-pill hidden"></div>
+        <div id="game-match-pill" class="pill match-pill hidden"></div>
         <div id="conn-pill" class="pill conn-pill hidden">Yeniden bağlanıyor...</div>
       </div>
 
@@ -48,14 +50,46 @@
       <button id="ios-tip-close" type="button" aria-label="İpucunu kapat">✕</button>
     </div>
 
-    <!-- Transient Turkish Toast -->
+    <!-- Transient Turkish Toast & Winner Banner -->
     <div id="toast" class="toast hidden" role="status"></div>
+    <div id="winner-banner" class="winner-banner hidden" role="status"></div>
+
+    <!-- Collapsible Short-Message Chat Widget (Max 10 Words) -->
+    <section id="chat-widget" class="chat-widget" aria-label="EKOL Sohbet">
+      <div id="chat-panel" class="chat-panel hidden">
+        <div class="chat-header">
+          <span>Sohbet</span>
+          <span id="chat-word-counter" class="chat-hint">En fazla 10 kelime</span>
+          <button id="chat-close-btn" class="chat-close-btn" type="button" aria-label="Sohbeti kapat">✕</button>
+        </div>
+        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <input
+            id="chat-input"
+            class="chat-input"
+            type="text"
+            maxlength="70"
+            placeholder="Kısa mesaj yaz..."
+          />
+          <button class="chat-send-btn" type="submit">Gönder</button>
+        </form>
+      </div>
+      <button id="chat-toggle-btn" class="chat-toggle-btn" type="button" aria-expanded="false">
+        <span>💬 Sohbet</span>
+        <span id="chat-unread-dot" class="chat-unread-dot hidden"></span>
+      </button>
+    </section>
 
     <!-- Bottom-Left: Retro Lo-Fi Radio Widget -->
     <section class="radio-widget" aria-label="EKOL Lo-Fi Radyo">
-      <div class="radio-marquee-window">
-        <div id="radio-marquee" class="radio-marquee-track">
-          ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi   •   ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi
+      <div class="radio-top-row">
+        <div class="radio-marquee-window">
+          <div id="radio-marquee" class="radio-marquee-track">
+            ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi   •   ♪ EKOL Radyo — Yağmurlu Kampüs Lo-Fi
+          </div>
+        </div>
+        <div id="radio-eq" class="radio-eq" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
         </div>
       </div>
       <div class="radio-controls">
@@ -70,6 +104,9 @@
       <div class="action-stack">
         <button id="post-stand-leave-btn" class="action-btn leave-action hidden" type="button">
           Çık
+        </button>
+        <button id="game-action-btn" class="action-btn game-action-btn hidden" type="button">
+          Çevir!
         </button>
         <button id="primary-action-btn" class="action-btn is-disabled" type="button" disabled>
           Otur
@@ -122,6 +159,13 @@
           </button>
         </div>
 
+        <span class="field-label">Aksesuar</span>
+        <div class="accessory-grid" id="welcome-accessory-grid">
+          <button type="button" class="accessory-btn is-selected" data-accessory="none">Yok</button>
+          <button type="button" class="accessory-btn" data-accessory="ribbon">Kurdele</button>
+          <button type="button" class="accessory-btn" data-accessory="tie">Kravat</button>
+        </div>
+
         <p id="welcome-error" class="form-error hidden"></p>
         <button class="primary-submit-btn" type="submit">EKOL'e Gir</button>
       </form>
@@ -161,12 +205,45 @@
           </button>
         </div>
 
+        <span class="field-label">Aksesuar</span>
+        <div class="accessory-grid" id="profile-accessory-grid">
+          <button type="button" class="accessory-btn is-selected" data-accessory="none">Yok</button>
+          <button type="button" class="accessory-btn" data-accessory="ribbon">Kurdele</button>
+          <button type="button" class="accessory-btn" data-accessory="tie">Kravat</button>
+        </div>
+
         <p id="profile-error" class="form-error hidden"></p>
         <div class="modal-actions">
           <button id="profile-cancel-btn" class="secondary-btn" type="button">İptal</button>
           <button class="primary-submit-btn" type="submit">Kaydet</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- EKOL Food Order Menu Modal (Food Window - Abla) -->
+  <div id="menu-modal" class="modal-backdrop hidden">
+    <div class="modal-card menu-modal-card" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+      <div class="modal-badge">KANTİN SİPARİŞ PENCERESİ</div>
+      <h2 id="menu-title">EKOL Menü</h2>
+      <p class="modal-subtitle">İstediğini seç, ardından kasadaki abilere gidip ödeyebilirsin.</p>
+      <div id="menu-list" class="menu-list"></div>
+      <button id="menu-close-btn" class="secondary-btn full-width-btn" type="button">Kapat</button>
+    </div>
+  </div>
+
+  <!-- Cashier Payment Modal (Cashier - Abiler) -->
+  <div id="cashier-modal" class="modal-backdrop hidden">
+    <div class="modal-card cashier-modal-card" role="dialog" aria-modal="true" aria-labelledby="cashier-title">
+      <div class="modal-badge">EKOL KASA</div>
+      <h2 id="cashier-title">Ne almıştın?</h2>
+      <p class="modal-subtitle">Sipariş ettiğin ürüne dokunarak ödemeni tamamla.</p>
+      <button id="cashier-item-btn" class="cashier-item-btn" type="button"></button>
+      <div id="cashier-pay-box" class="cashier-pay-box hidden">
+        <div class="cashier-price">0 TL</div>
+        <button id="cashier-pay-btn" class="primary-submit-btn" type="button">Öde</button>
+      </div>
+      <button id="cashier-close-btn" class="secondary-btn full-width-btn" type="button">Kapat</button>
     </div>
   </div>
 
@@ -180,12 +257,12 @@
     </div>
   </div>
 
-  <script src="/static/js/map_data.js?v=8"></script>
-  <script src="/static/js/sprites.js?v=8"></script>
-  <script src="/static/js/renderer.js?v=8"></script>
-  <script src="/static/js/input.js?v=8"></script>
-  <script src="/static/js/network.js?v=8"></script>
-  <script src="/static/js/radio.js?v=8"></script>
-  <script src="/static/js/app.js?v=8"></script>
+  <script src="/static/js/map_data.js?v=9"></script>
+  <script src="/static/js/sprites.js?v=9"></script>
+  <script src="/static/js/renderer.js?v=9"></script>
+  <script src="/static/js/input.js?v=9"></script>
+  <script src="/static/js/network.js?v=9"></script>
+  <script src="/static/js/radio.js?v=9"></script>
+  <script src="/static/js/app.js?v=9"></script>
 </body>
 </html>

@@ -13,6 +13,8 @@
       this.bgBuffer = this._buildStaticBackground();
       this.steamParticles = [];
       this.dustMotes = this._initDustMotes();
+      this.speechBubbles = new Map();
+      this.gameFx = new Map();
 
       this.camX = MapData.SPAWN.x;
       this.camY = MapData.SPAWN.y;
@@ -159,7 +161,7 @@
       ctx.drawImage(S.turkishFlag, 44, 60);
       ctx.drawImage(S.foodWindow, MapData.FOOD_WINDOW.x, MapData.FOOD_WINDOW.y);
 
-      // Coffee station counter backing the 2 commercial coffee machines below the food window
+      // Coffee station counter backing the 2 commercial coffee machines (machines drawn dynamically for pouring animation)
       ctx.fillStyle = "#372c28";
       ctx.fillRect(
         MapData.COFFEE_STATION.x,
@@ -174,9 +176,6 @@
         MapData.COFFEE_STATION.w - 4,
         MapData.COFFEE_STATION.h - 4
       );
-      for (const cm of MapData.COFFEE_MACHINES) {
-        ctx.drawImage(S.coffeeMachines[cm.variant % S.coffeeMachines.length], cm.x, cm.y);
-      }
 
       // Illuminated yellow & blue beverage fridges along BOTTOM wall
       for (const f of MapData.FRIDGES) {
@@ -235,6 +234,23 @@
       return off;
     }
 
+    setSpeechBubble(clientId, text) {
+      if (!clientId || !text) return;
+      this.speechBubbles.set(clientId, {
+        text,
+        expiresAtMs: performance.now() + 4200,
+      });
+    }
+
+    triggerGameFx(gameId, kind) {
+      if (!gameId) return;
+      this.gameFx.set(gameId, {
+        kind,
+        startedAtMs: performance.now(),
+        durationMs: 2600,
+      });
+    }
+
     _spawnSteamParticle(x, y) {
       this.steamParticles.push({
         x: x + (Math.random() - 0.5) * 4,
@@ -275,7 +291,7 @@
           for (const rp of remotePlayers.values()) allPlayers.push(rp);
         }
         for (const p of allPlayers) {
-          if (p.is_studying && p.seat_id && MapData.SEATS[p.seat_id]) {
+          if ((p.is_studying || p.is_eating) && p.seat_id && MapData.SEATS[p.seat_id]) {
             const seat = MapData.SEATS[p.seat_id];
             this._spawnSteamParticle(seat.cup_x, seat.cup_y);
           }
@@ -299,7 +315,18 @@
       }
     }
 
-    render(timeSec, localPlayer, remotePlayers, nearestSeat, nearestGameTable, gameCounts) {
+    render(
+      timeSec,
+      localPlayer,
+      remotePlayers,
+      nearestSeat,
+      nearestGameTable,
+      gameCounts,
+      gameMatches,
+      serverNowMs,
+      nearCashierPrompt,
+      nearFoodPrompt
+    ) {
       const ctx = this.ctx;
       const S = Sprites.SHEET;
       ctx.imageSmoothingEnabled = false;
@@ -334,23 +361,42 @@
       // 1. Cached static cafeteria floor, walls, canteen & windows
       ctx.drawImage(this.bgBuffer, 0, 0);
 
-      // 2. Highlight nearest available chair or game table
-      if (nearestSeat && localPlayer && !localPlayer.is_studying && !localPlayer.game_id) {
+      // 1b. Continuously animated pouring coffee machines (visual only)
+      const pourFrame = Math.floor(timeSec * 6) % 3;
+      for (const cm of MapData.COFFEE_MACHINES) {
+        const frames = S.coffeeMachineFrames[cm.variant % S.coffeeMachineFrames.length];
+        ctx.drawImage(frames[pourFrame], cm.x, cm.y);
+      }
+
+      // 2. Highlight nearest interactive zone (chair, game table, food window, or cashier)
+      if (nearestSeat && localPlayer && !localPlayer.is_studying && !localPlayer.is_eating && !localPlayer.game_id) {
         const pulse = 0.45 + 0.3 * Math.sin(timeSec * 5);
         ctx.fillStyle = `rgba(244, 180, 58, ${pulse.toFixed(2)})`;
         ctx.fillRect(nearestSeat.sit_x - 14, nearestSeat.sit_y - 10, 28, 22);
         ctx.strokeStyle = "#f7c948";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(nearestSeat.sit_x - 14, nearestSeat.sit_y - 10, 28, 22);
-      } else if (nearestGameTable && localPlayer && !localPlayer.is_studying && !localPlayer.game_id) {
+      } else if (nearestGameTable && localPlayer && !localPlayer.is_studying && !localPlayer.is_eating && !localPlayer.game_id) {
         const c = nearestGameTable.collider;
         const pulse = 0.45 + 0.3 * Math.sin(timeSec * 5);
         ctx.strokeStyle = `rgba(76, 224, 178, ${pulse.toFixed(2)})`;
         ctx.lineWidth = 2;
         ctx.strokeRect(c.x - 4, c.y - 4, c.w + 8, c.h + 8);
+      } else if (nearFoodPrompt && localPlayer && !localPlayer.is_studying && !localPlayer.is_eating && !localPlayer.game_id) {
+        const fw = MapData.FOOD_WINDOW;
+        const pulse = 0.45 + 0.3 * Math.sin(timeSec * 5);
+        ctx.strokeStyle = `rgba(255, 206, 92, ${pulse.toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(fw.x + 2, fw.y + 2, fw.w - 4, fw.h - 4);
+      } else if (nearCashierPrompt && localPlayer && !localPlayer.is_studying && !localPlayer.is_eating && !localPlayer.game_id) {
+        const cc = MapData.CANTEEN_COUNTER;
+        const pulse = 0.45 + 0.3 * Math.sin(timeSec * 5);
+        ctx.strokeStyle = `rgba(116, 232, 152, ${pulse.toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(cc.x + 2, cc.y - 4, cc.w - 4, cc.h + 6);
       }
 
-      // Build map of occupied seats -> player studying there
+      // Build map of occupied seats -> player studying or eating there
       const seatOccupant = new Map();
       const allPlayers = [];
       if (localPlayer) allPlayers.push(localPlayer);
@@ -358,7 +404,7 @@
         for (const rp of remotePlayers.values()) allPlayers.push(rp);
       }
       for (const p of allPlayers) {
-        if (p.is_studying && p.seat_id) {
+        if ((p.is_studying || p.is_eating) && p.seat_id) {
           seatOccupant.set(p.seat_id, p);
         }
       }
@@ -392,17 +438,27 @@
           ctx.drawImage(S.canteenCounter, MapData.CANTEEN_COUNTER.x, MapData.CANTEEN_COUNTER.y),
       });
 
-      // Game Zone: 1 Billiards Table + 3 Foosball Tables
+      // Game Zone: 1 Billiards Table + 3 Foosball Tables (with live match animations)
+      const nowPerf = performance.now();
       for (const gt of MapData.GAME_TABLE_LIST) {
         const sprite = gt.kind === "billiards" ? S.billiardsTable : S.foosballTable;
+        const match = gameMatches ? gameMatches.get(gt.game_id) : null;
+        const fx = this.gameFx.get(gt.game_id);
+        const fxBoost = fx && nowPerf < fx.startedAtMs + fx.durationMs ? fx : null;
+        const isLive = Boolean((match && match.active) || fxBoost);
         drawList.push({
           sortY: gt.cy + (gt.kind === "billiards" ? 26 : 18),
           draw: () => {
-            ctx.drawImage(
-              sprite,
-              Math.round(gt.cx - sprite.width / 2),
-              Math.round(gt.cy - sprite.height / 2)
-            );
+            const tx = Math.round(gt.cx - sprite.width / 2);
+            const ty = Math.round(gt.cy - sprite.height / 2);
+            ctx.drawImage(sprite, tx, ty);
+            if (isLive) {
+              if (gt.kind === "foosball") {
+                this._drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, Boolean(fxBoost));
+              } else {
+                this._drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, Boolean(fxBoost));
+              }
+            }
           },
         });
       }
@@ -417,24 +473,29 @@
         });
       }
 
-      // Tables + dynamic steaming coffee cups on top of occupied tables
+      // Tables + dynamic steaming coffee cups / eating plates on top of occupied tables
       for (const table of MapData.TABLES) {
         const sides = ["tl", "tr", "bl", "br"];
-        const activeCups = [];
+        const activeSpots = [];
         for (const side of sides) {
           const seatId = `${table.id}_${side}`;
-          if (seatOccupant.has(seatId)) {
-            activeCups.push(MapData.SEATS[seatId]);
+          const occupant = seatOccupant.get(seatId);
+          if (occupant) {
+            activeSpots.push({ seat: MapData.SEATS[seatId], occupant });
           }
         }
         drawList.push({
           sortY: table.cy + 10,
           draw: () => {
             ctx.drawImage(S.table, table.cx - 36, table.cy - 27);
-            for (const seat of activeCups) {
-              // Tiny open notebook next to cup + 1 coffee cup per seated studier
-              ctx.drawImage(S.notebook, Math.round(seat.cup_x - 11), Math.round(seat.cup_y - 5));
-              ctx.drawImage(S.coffeeCup, Math.round(seat.cup_x - 2), Math.round(seat.cup_y - 7));
+            for (const { seat, occupant } of activeSpots) {
+              if (occupant.is_eating) {
+                ctx.drawImage(S.foodPlate, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 5));
+              } else {
+                // Tiny open notebook next to cup + 1 coffee cup per seated studier
+                ctx.drawImage(S.notebook, Math.round(seat.cup_x - 11), Math.round(seat.cup_y - 5));
+                ctx.drawImage(S.coffeeCup, Math.round(seat.cup_x - 2), Math.round(seat.cup_y - 7));
+              }
             }
           },
         });
@@ -442,7 +503,7 @@
 
       // Players
       for (const p of allPlayers) {
-        const sortY = p.is_studying && p.seat_id && MapData.SEATS[p.seat_id]
+        const sortY = (p.is_studying || p.is_eating) && p.seat_id && MapData.SEATS[p.seat_id]
           ? MapData.SEATS[p.seat_id].sit_y + 6
           : p.y + 6;
         drawList.push({
@@ -495,21 +556,138 @@
       }
       ctx.restore();
 
-      // 6. Floating pixel-friendly nickname badges & game table live counters
+      // 6. Floating pixel-friendly nickname badges, speech bubbles & game table live counters
       for (const gt of MapData.GAME_TABLE_LIST) {
         const count = (gameCounts && gameCounts.get(gt.game_id)) || 0;
-        this._drawGameTableBadge(ctx, gt, count);
+        const match = gameMatches ? gameMatches.get(gt.game_id) : null;
+        this._drawGameTableBadge(ctx, gt, count, match, serverNowMs || Date.now());
       }
 
       for (const p of allPlayers) {
         this._drawNicknameTag(ctx, p, localPlayer && p.client_id === localPlayer.client_id, timeSec);
       }
 
+      for (const p of allPlayers) {
+        const bubble = this.speechBubbles.get(p.client_id);
+        if (bubble) {
+          if (nowPerf > bubble.expiresAtMs) {
+            this.speechBubbles.delete(p.client_id);
+          } else {
+            this._drawSpeechBubble(ctx, p, bubble.text);
+          }
+        }
+      }
+
       ctx.restore();
     }
 
-    _drawGameTableBadge(ctx, gt, count) {
-      const text = count >= 4 ? `${gt.label} • Dolu (4/4)` : `${gt.label} • ${count}/4`;
+    _drawAnimatedFoosballOverlay(ctx, tx, ty, timeSec, boosted) {
+      // Repaint green pitch & animate spinning rods/players + bouncing white ball
+      ctx.fillStyle = "#247d48";
+      ctx.fillRect(tx + 11, ty + 11, 62, 24);
+      ctx.fillStyle = "#2c9457";
+      ctx.fillRect(tx + 13, ty + 13, 58, 20);
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.fillRect(tx + 41, ty + 13, 2, 20);
+      ctx.fillStyle = "rgba(255,255,255,0.22)";
+      ctx.fillRect(tx + 38, ty + 19, 8, 8);
+      ctx.fillStyle = "#172026";
+      ctx.fillRect(tx + 10, ty + 18, 3, 10);
+      ctx.fillRect(tx + 71, ty + 18, 3, 10);
+
+      const speed = boosted ? 18 : 9;
+      const rodXs = [21, 34, 50, 63];
+      for (let r = 0; r < rodXs.length; r++) {
+        const rx = tx + rodXs[r];
+        const isRed = r % 2 === 0;
+        const slide = Math.round(Math.sin(timeSec * speed + r * 1.3) * 2);
+        const spinPhase = Math.floor(timeSec * speed * 1.5 + r) % 2;
+
+        ctx.fillStyle = "#cfd7e0";
+        ctx.fillRect(rx, ty + 2, 2, 42);
+        ctx.fillStyle = "#1a1d24";
+        ctx.fillRect(rx - 1, ty + 1 + slide, 4, 5);
+        ctx.fillRect(rx - 1, ty + 39 + slide, 4, 5);
+
+        const playerYs = r === 0 || r === 3 ? [16, 26] : [14, 21, 28];
+        for (const py of playerYs) {
+          const fy = ty + py + slide;
+          const kickX = spinPhase === 0 ? rx - 2 : rx + 1;
+          ctx.fillStyle = isRed ? "#d93636" : "#2d6ad6";
+          ctx.fillRect(rx - 1, fy, 4, 4);
+          ctx.fillStyle = isRed ? "#ff6868" : "#6ea2ff";
+          ctx.fillRect(kickX, fy + 1, 3, 2);
+          ctx.fillStyle = "#f7dcc4";
+          ctx.fillRect(rx, fy, 2, 1);
+        }
+      }
+
+      // Bouncing white pixel ball across pitch
+      const ballSpeed = boosted ? 7.5 : 4.2;
+      const bx = tx + 16 + Math.round(((Math.sin(timeSec * ballSpeed) + 1) * 0.5) * 50);
+      const by = ty + 15 + Math.round(((Math.cos(timeSec * ballSpeed * 1.37) + 1) * 0.5) * 14);
+      ctx.fillStyle = "#133a22";
+      ctx.fillRect(bx, by + 1, 3, 3);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(bx, by, 3, 3);
+    }
+
+    _drawAnimatedBilliardsOverlay(ctx, tx, ty, timeSec, boosted) {
+      // Repaint green felt & animate colorful billiard balls rolling/colliding smoothly
+      ctx.fillStyle = "#1d6e43";
+      ctx.fillRect(tx + 12, ty + 10, 104, 38);
+      ctx.fillStyle = "#258753";
+      ctx.fillRect(tx + 14, ty + 12, 100, 34);
+      ctx.fillStyle = "#32a366";
+      ctx.fillRect(tx + 16, ty + 14, 96, 2);
+
+      const pockets = [
+        [10, 8], [61, 7], [112, 8],
+        [10, 44], [61, 45], [112, 44],
+      ];
+      for (const [pxX, pxY] of pockets) {
+        ctx.fillStyle = "#141418";
+        ctx.fillRect(tx + pxX, ty + pxY, 6, 6);
+        ctx.fillStyle = "#08080a";
+        ctx.fillRect(tx + pxX + 1, ty + pxY + 1, 4, 4);
+      }
+
+      const speed = boosted ? 5.2 : 2.1;
+      const balls = [
+        { col: "#f9f8f4", fx: 1.7, fy: 2.3, px: 0.4, py: 1.2 },
+        { col: "#e8c038", fx: 2.1, fy: 1.6, px: 1.5, py: 0.3 },
+        { col: "#d63b34", fx: 1.4, fy: 2.5, px: 2.7, py: 2.1 },
+        { col: "#2d6ad6", fx: 2.4, fy: 1.9, px: 3.4, py: 0.9 },
+        { col: "#6d42a8", fx: 1.9, fy: 2.2, px: 4.1, py: 3.0 },
+        { col: "#1e1f24", fx: 1.6, fy: 1.4, px: 5.0, py: 1.8 },
+        { col: "#e87835", fx: 2.3, fy: 2.7, px: 0.9, py: 4.2 },
+      ];
+      for (const b of balls) {
+        const nx = (Math.sin(timeSec * speed * b.fx + b.px) + 1) * 0.5;
+        const ny = (Math.cos(timeSec * speed * b.fy + b.py) + 1) * 0.5;
+        const bx = tx + 18 + Math.round(nx * 88);
+        const by = ty + 14 + Math.round(ny * 26);
+        ctx.fillStyle = "#164f30";
+        ctx.fillRect(bx, by + 1, 4, 4);
+        ctx.fillStyle = b.col;
+        ctx.fillRect(bx, by, 4, 4);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx + 1, by, 1, 1);
+      }
+    }
+
+    _drawGameTableBadge(ctx, gt, count, match, serverNowMs) {
+      let text = count >= 4 ? `${gt.label} • Dolu (4/4)` : `${gt.label} • ${count}/4`;
+      let remSec = 0;
+      if (match && match.active && match.ends_at && count > 0) {
+        const endsMs = Date.parse(match.ends_at);
+        if (!Number.isNaN(endsMs)) {
+          remSec = Math.max(0, Math.ceil((endsMs - serverNowMs) / 1000));
+          if (remSec > 0) {
+            text += ` • ${remSec}sn`;
+          }
+        }
+      }
       ctx.save();
       ctx.font = 'bold 8px "Courier New", monospace';
       ctx.textBaseline = "middle";
@@ -529,17 +707,35 @@
 
       ctx.fillStyle = count >= 4 ? "#ffd6d3" : "#dffcf0";
       ctx.fillText(text, gt.cx, by + boxH / 2 + 0.5);
+
+      if (gt.kind === "billiards" && count > 0 && match && match.turn_nickname) {
+        const turnText = `Sıra: ${match.turn_nickname}`;
+        const tw = ctx.measureText(turnText).width;
+        const tbw = Math.ceil(tw + 10);
+        const tbx = Math.round(gt.cx - tbw / 2);
+        const tby = by + boxH + 2;
+        ctx.fillStyle = "rgba(38, 25, 16, 0.9)";
+        ctx.fillRect(tbx, tby, tbw, 12);
+        ctx.strokeStyle = "#f2b84b";
+        ctx.strokeRect(tbx + 0.5, tby + 0.5, tbw - 1, 11);
+        ctx.fillStyle = "#ffe6a8";
+        ctx.fillText(turnText, gt.cx, tby + 6.5);
+      }
       ctx.restore();
     }
 
     _drawPlayerSprite(ctx, p, timeSec) {
-      const pack = Sprites.SHEET.avatars[p.avatar_type] || Sprites.SHEET.avatars.female;
-      const dirPack = pack[p.dir] || pack.down;
+      const typePack = Sprites.SHEET.avatars[p.avatar_type] || Sprites.SHEET.avatars.female;
+      const accPack = typePack[p.accessory || "none"] || typePack.none;
+      const dirPack = accPack[p.dir] || accPack.down;
       let sprite;
 
       if (p.is_studying) {
         const sitIdx = Math.floor(timeSec * 1.4) % 2;
         sprite = dirPack.sit[sitIdx];
+      } else if (p.is_eating) {
+        const eatIdx = Math.floor(timeSec * 3.2) % 2;
+        sprite = dirPack.sit[eatIdx];
       } else if (p.game_id) {
         const playIdx = Math.floor(timeSec * 2.8) % 2;
         sprite = dirPack.walk[playIdx === 0 ? 0 : 1];
@@ -588,7 +784,7 @@
       ctx.textAlign = "left";
 
       const textW = ctx.measureText(label).width;
-      const extraLeft = p.is_studying ? 10 : 0;
+      const extraLeft = p.is_studying || p.is_eating ? 10 : 0;
       const padX = 5;
       const boxW = Math.ceil(textW + extraLeft + padX * 2);
       const boxH = 13;
@@ -598,7 +794,13 @@
       // Cozy semi-opaque badge
       ctx.fillStyle = isSelf ? "rgba(38, 25, 19, 0.88)" : "rgba(25, 22, 24, 0.80)";
       ctx.fillRect(bx, by, boxW, boxH);
-      ctx.strokeStyle = isSelf ? "#f4a24c" : p.is_studying ? "#5ad17a" : "rgba(255,255,255,0.28)";
+      ctx.strokeStyle = isSelf
+        ? "#f4a24c"
+        : p.is_studying
+        ? "#5ad17a"
+        : p.is_eating
+        ? "#f4c24c"
+        : "rgba(255,255,255,0.28)";
       ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
 
@@ -609,10 +811,66 @@
         ctx.fillRect(bx + 4, by + 4, 4, 4);
         ctx.fillStyle = "#f7d494";
         ctx.fillRect(bx + 9, by + 5, 2, 3);
+      } else if (p.is_eating) {
+        const pulse = 0.7 + 0.3 * Math.sin(timeSec * 5);
+        ctx.fillStyle = `rgba(247, 198, 74, ${pulse.toFixed(2)})`;
+        ctx.fillRect(bx + 4, by + 4, 5, 4);
       }
 
       ctx.fillStyle = isSelf ? "#ffe8c2" : "#f5f2ed";
       ctx.fillText(label, bx + padX + extraLeft, by + boxH / 2 + 0.5);
+      ctx.restore();
+    }
+
+    _drawSpeechBubble(ctx, p, text) {
+      ctx.save();
+      ctx.font = 'bold 8px "Courier New", monospace';
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+
+      // Wrap into at most 2 concise lines
+      const words = String(text || "").split(" ");
+      const lines = [];
+      let cur = "";
+      for (const w of words) {
+        const test = cur ? `${cur} ${w}` : w;
+        if (ctx.measureText(test).width > 120 && cur) {
+          lines.push(cur);
+          cur = w;
+        } else {
+          cur = test;
+        }
+      }
+      if (cur) lines.push(cur);
+      const shown = lines.slice(0, 2);
+
+      let maxW = 0;
+      for (const line of shown) {
+        maxW = Math.max(maxW, ctx.measureText(line).width);
+      }
+      const boxW = Math.ceil(maxW + 12);
+      const lineH = 10;
+      const boxH = shown.length * lineH + 6;
+      const bx = Math.round(p.x - boxW / 2);
+      const by = Math.round(p.y - 46 - boxH);
+
+      // Pixel-art speech bubble box + tail
+      ctx.fillStyle = "#fff9ef";
+      ctx.fillRect(bx, by, boxW, boxH);
+      ctx.strokeStyle = "#2d221e";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
+
+      const tailX = Math.round(p.x);
+      ctx.fillStyle = "#2d221e";
+      ctx.fillRect(tailX - 3, by + boxH, 6, 3);
+      ctx.fillStyle = "#fff9ef";
+      ctx.fillRect(tailX - 2, by + boxH - 1, 4, 3);
+
+      ctx.fillStyle = "#261b16";
+      for (let i = 0; i < shown.length; i++) {
+        ctx.fillText(shown[i], p.x, by + 8 + i * lineH);
+      }
       ctx.restore();
     }
   }

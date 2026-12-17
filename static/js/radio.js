@@ -76,19 +76,24 @@
     },
   ];
 
+  const TARGET_MASTER_GAIN = 0.68;
+
   class EkolRadio {
-    constructor({ marqueeEl, toggleBtn, nextBtn, muteBtn }) {
+    constructor({ marqueeEl, toggleBtn, nextBtn, muteBtn, eqEl }) {
       this.marqueeEl = marqueeEl;
       this.toggleBtn = toggleBtn;
       this.nextBtn = nextBtn;
       this.muteBtn = muteBtn;
+      this.eqEl = eqEl || null;
 
       this.trackIndex = 0;
       this.userPlaying = false;
       this.muted = false;
       this.bgPaused = false;
+      this.unlocked = false;
 
       this.ctx = null;
+      this.compressor = null;
       this.masterGain = null;
       this.warmFilter = null;
       this.noiseSource = null;
@@ -99,6 +104,7 @@
       this.schedulerTimer = null;
 
       this._bindUI();
+      this._bindFirstGestureUnlock();
       this._bindVisibilityGuard();
       this._updateUI();
     }
@@ -106,6 +112,7 @@
     _bindUI() {
       if (this.toggleBtn) {
         this.toggleBtn.addEventListener("click", () => {
+          this.unlockAudio();
           if (this.userPlaying) {
             this.pauseByUser();
           } else {
@@ -115,14 +122,48 @@
       }
       if (this.nextBtn) {
         this.nextBtn.addEventListener("click", () => {
+          this.unlockAudio();
           this.nextTrack();
         });
       }
       if (this.muteBtn) {
         this.muteBtn.addEventListener("click", () => {
+          this.unlockAudio();
           this.toggleMute();
         });
       }
+    }
+
+    _bindFirstGestureUnlock() {
+      const unlockHandler = () => {
+        if (this.unlockAudio()) {
+          document.removeEventListener("pointerdown", unlockHandler, true);
+          document.removeEventListener("touchend", unlockHandler, true);
+          document.removeEventListener("click", unlockHandler, true);
+        }
+      };
+      document.addEventListener("pointerdown", unlockHandler, true);
+      document.addEventListener("touchend", unlockHandler, true);
+      document.addEventListener("click", unlockHandler, true);
+    }
+
+    unlockAudio() {
+      if (!this._ensureContext()) return false;
+      try {
+        if (this.ctx.state === "suspended") {
+          this.ctx.resume().then(() => this._updateUI()).catch(() => {});
+        }
+        if (!this.unlocked) {
+          // iOS Safari requires a short silent buffer started synchronously inside a user gesture
+          const silentBuf = this.ctx.createBuffer(1, 1, 22050);
+          const src = this.ctx.createBufferSource();
+          src.buffer = silentBuf;
+          src.connect(this.ctx.destination);
+          src.start(0);
+          this.unlocked = true;
+        }
+      } catch (_) {}
+      return this.ctx.state === "running" || this.unlocked;
     }
 
     _bindVisibilityGuard() {
@@ -130,13 +171,15 @@
         if (!this.userPlaying) return;
         this.bgPaused = true;
         this._stopEngine(true);
+        this._updateUI();
       };
 
       const resumeFromForeground = () => {
-        if (document.hidden || !document.hasFocus()) return;
+        if (document.hidden) return;
         if (this.userPlaying && this.bgPaused && !this.muted) {
           this.bgPaused = false;
           this._startEngine();
+          this._updateUI();
         }
       };
 
@@ -158,17 +201,30 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return false;
         this.ctx = new AudioCtx();
+        this.ctx.onstatechange = () => this._updateUI();
 
         this.warmFilter = this.ctx.createBiquadFilter();
         this.warmFilter.type = "lowpass";
-        this.warmFilter.frequency.value = 2350;
-        this.warmFilter.Q.value = 0.7;
+        this.warmFilter.frequency.value = 2600;
+        this.warmFilter.Q.value = 0.65;
 
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.36;
+        this.masterGain.gain.value = this.muted ? 0 : TARGET_MASTER_GAIN;
 
-        this.warmFilter.connect(this.masterGain);
-        this.masterGain.connect(this.ctx.destination);
+        if (typeof this.ctx.createDynamicsCompressor === "function") {
+          this.compressor = this.ctx.createDynamicsCompressor();
+          this.compressor.threshold.value = -14;
+          this.compressor.knee.value = 18;
+          this.compressor.ratio.value = 4;
+          this.compressor.attack.value = 0.005;
+          this.compressor.release.value = 0.15;
+          this.warmFilter.connect(this.masterGain);
+          this.masterGain.connect(this.compressor);
+          this.compressor.connect(this.ctx.destination);
+        } else {
+          this.warmFilter.connect(this.masterGain);
+          this.masterGain.connect(this.ctx.destination);
+        }
 
         // Prebuild warm lo-fi vinyl/rain noise buffer
         const len = this.ctx.sampleRate * 2;
@@ -233,8 +289,8 @@
         osc.frequency.setValueAtTime(f * (1 + (Math.random() - 0.5) * 0.003), time);
 
         g.gain.setValueAtTime(0.0001, time);
-        g.gain.linearRampToValueAtTime(0.075, time + 0.06);
-        g.gain.exponentialRampToValueAtTime(0.018, time + dur * 0.85);
+        g.gain.linearRampToValueAtTime(0.13, time + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.032, time + dur * 0.85);
         g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
         osc.connect(g);
@@ -251,7 +307,7 @@
       osc.frequency.setValueAtTime(freq * 0.5, time);
 
       g.gain.setValueAtTime(0.0001, time);
-      g.gain.linearRampToValueAtTime(0.16, time + 0.03);
+      g.gain.linearRampToValueAtTime(0.26, time + 0.03);
       g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
       osc.connect(g);
@@ -268,7 +324,7 @@
       osc.frequency.setValueAtTime(freq, time);
 
       g.gain.setValueAtTime(0.0001, time);
-      g.gain.linearRampToValueAtTime(0.06, time + 0.02);
+      g.gain.linearRampToValueAtTime(0.11, time + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
       osc.connect(g);
@@ -284,7 +340,7 @@
       osc.frequency.setValueAtTime(118, time);
       osc.frequency.exponentialRampToValueAtTime(42, time + 0.14);
 
-      g.gain.setValueAtTime(0.28, time);
+      g.gain.setValueAtTime(0.42, time);
       g.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
 
       osc.connect(g);
@@ -300,7 +356,7 @@
       hp.type = "bandpass";
       hp.frequency.value = 1400;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.11, time);
+      g.gain.setValueAtTime(0.20, time);
       g.gain.exponentialRampToValueAtTime(0.0001, time + 0.12);
 
       src.connect(hp);
@@ -317,7 +373,7 @@
       hp.type = "highpass";
       hp.frequency.value = 4800;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(accent ? 0.05 : 0.026, time);
+      g.gain.setValueAtTime(accent ? 0.085 : 0.045, time);
       g.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
 
       src.connect(hp);
@@ -328,7 +384,13 @@
     }
 
     _tickStep() {
-      if (!this.ctx || this.ctx.state !== "running") return;
+      if (!this.ctx) return;
+      if (this.ctx.state !== "running") {
+        if (this.userPlaying && !document.hidden) {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
       const track = TRACKS[this.trackIndex];
       const stepSec = 60 / track.bpm / 2; // eighth-note groove
       const swing = this.stepIndex % 2 === 1 ? stepSec * 0.12 : 0;
@@ -373,17 +435,34 @@
         this.bgPaused = true;
         return;
       }
-      if (this.ctx.state === "suspended") {
-        this.ctx.resume().catch(() => {});
-      }
+      this.unlockAudio();
       if (this.masterGain) {
-        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.36, this.ctx.currentTime, 0.06);
+        this.masterGain.gain.setTargetAtTime(
+          this.muted ? 0 : TARGET_MASTER_GAIN,
+          this.ctx.currentTime,
+          0.04
+        );
       }
-      this._startAmbientNoise();
+      if (this.ctx.state === "suspended") {
+        this.ctx
+          .resume()
+          .then(() => {
+            if (this.userPlaying && !document.hidden) {
+              this._startAmbientNoise();
+              this._tickStep();
+              this._updateUI();
+            }
+          })
+          .catch(() => {});
+      } else {
+        this._startAmbientNoise();
+      }
       if (!this.schedulerTimer) {
         const track = TRACKS[this.trackIndex];
         const intervalMs = Math.round((60 / track.bpm / 2) * 1000);
-        this._tickStep();
+        if (this.ctx.state === "running") {
+          this._tickStep();
+        }
         this.schedulerTimer = window.setInterval(() => this._tickStep(), intervalMs);
       }
     }
@@ -400,6 +479,7 @@
     }
 
     playByUser() {
+      this.unlockAudio();
       this.userPlaying = true;
       this.bgPaused = false;
       this._startEngine();
@@ -414,6 +494,7 @@
     }
 
     nextTrack() {
+      this.unlockAudio();
       this.trackIndex = (this.trackIndex + 1) % TRACKS.length;
       this.stepIndex = 0;
       if (this.userPlaying && !document.hidden) {
@@ -424,9 +505,14 @@
     }
 
     toggleMute() {
+      this.unlockAudio();
       this.muted = !this.muted;
       if (this.masterGain && this.ctx) {
-        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.36, this.ctx.currentTime, 0.04);
+        this.masterGain.gain.setTargetAtTime(
+          this.muted ? 0 : TARGET_MASTER_GAIN,
+          this.ctx.currentTime,
+          0.04
+        );
       }
       if (!this.muted && this.userPlaying && this.bgPaused && !document.hidden) {
         this.bgPaused = false;
@@ -454,6 +540,11 @@
           "aria-label",
           this.muted ? "Sesi aç" : "Sesi kapat"
         );
+      }
+      if (this.eqEl) {
+        const audioRunning = !this.ctx || this.ctx.state === "running";
+        const active = this.userPlaying && !this.muted && !this.bgPaused && audioRunning;
+        this.eqEl.classList.toggle("is-playing", active);
       }
     }
   }

@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    text,
 )
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -104,6 +105,7 @@ class User(Base):
     client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     nickname: Mapped[str] = mapped_column(String(16), nullable=False)
     avatar_type: Mapped[str] = mapped_column(String(16), nullable=False, default="female")
+    accessory: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
     total_study_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -156,6 +158,23 @@ def configure_database(raw_url: str | None) -> AsyncEngine:
 
 
 async def init_db() -> None:
-    """Create database tables if they do not exist yet."""
+    """Create database tables if they do not exist yet and run safe column migrations."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if DATABASE_URL.startswith("postgresql"):
+            await conn.execute(
+                text(
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
+                    "accessory VARCHAR(16) NOT NULL DEFAULT 'none'"
+                )
+            )
+        else:
+            cols_result = await conn.execute(text("PRAGMA table_info(users)"))
+            col_names = {row[1] for row in cols_result.fetchall()}
+            if "accessory" not in col_names:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN "
+                        "accessory VARCHAR(16) NOT NULL DEFAULT 'none'"
+                    )
+                )
