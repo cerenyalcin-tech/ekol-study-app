@@ -549,6 +549,27 @@
     return canvas;
   }
 
+  function buildTeaGlass() {
+    // 14x14 classic tulip-shaped Turkish tea glass (ince belli çay bardağı) on white saucer
+    const { canvas, ctx } = makeCanvas(14, 14);
+    px(ctx, 1, 10, 12, 3, "rgba(40, 28, 22, 0.25)");
+    px(ctx, 1, 9, 12, 4, "#3b2c26");  // saucer outline
+    px(ctx, 2, 10, 10, 2, "#f2ede4"); // crisp white saucer
+    // Tapered glass outline (flared rim -> pinched waist -> rounded base)
+    px(ctx, 4, 1, 6, 9, "#3b2c26");
+    px(ctx, 3, 1, 8, 2, "#3b2c26");
+    // Clear rim + warm reddish-amber tea body
+    px(ctx, 4, 2, 6, 1, "#e8f4fa");  // glass rim highlight
+    px(ctx, 5, 3, 4, 6, "#b82e18");  // rich deep crimson tea
+    px(ctx, 4, 2, 1, 2, "#e8f4fa");  // left top flare
+    px(ctx, 9, 2, 1, 2, "#d4e6f0");  // right top flare
+    px(ctx, 4, 7, 1, 2, "#d64527");  // rounded lower bulb left
+    px(ctx, 9, 7, 1, 2, "#9c2210");  // rounded lower bulb right
+    px(ctx, 5, 5, 1, 3, "#e8823c");  // warm amber highlight inside tea
+    px(ctx, 6, 3, 2, 1, "#f29d52");  // hot surface shimmer
+    return canvas;
+  }
+
   function buildNotebook() {
     const { canvas, ctx } = makeCanvas(12, 10);
     px(ctx, 0, 1, 11, 8, "#3c3430");
@@ -1052,6 +1073,7 @@
         e: buildChair("e"),
       },
       coffeeCup: buildCoffeeCup(),
+      teaGlass: buildTeaGlass(),
       foodPlate: buildFoodPlate(),
       coffeeMachineFrames: [
         [buildCoffeeMachine(0, 0), buildCoffeeMachine(0, 1), buildCoffeeMachine(0, 2)],

@@ -42,6 +42,9 @@ BREAK_WARNING_SECONDS = 60  # 1-minute heads-up before break ends
 IDLE_FREE_ROAM_TIMEOUT_SECONDS = 15 * 60  # 15-minute idle kick for free-roaming players
 MAX_CHAT_WORDS = 10
 MAX_CHAT_CHARS = 70
+CHAT_RATE_LIMIT_SECONDS = 2.0
+REPORT_BAN_THRESHOLD = 3
+TEMP_BAN_DURATION_SECONDS = 30 * 60
 BILLIARDS_TOTAL_BALLS = 5
 BILLIARDS_COLORED_BALL_IDS: tuple[int, ...] = (1, 2, 3, 4)
 BILLIARDS_BLACK_BALL_ID = 8
@@ -55,6 +58,8 @@ NICKNAME_TAKEN_MESSAGE = (
     "Bu takma ad şu an kullanılıyor. Lütfen farklı bir isim seçin."
 )
 UNPAID_ORDER_LOCK_MESSAGE = "Önce kasada ödeme yapmalısın!"
+BANNED_MESSAGE = "Topluluk şikayetleri nedeniyle geçici olarak uzaklaştırıldın."
+LOCAL_IPS = frozenset({"127.0.0.1", "::1", "testclient", "unknown", ""})
 
 MENU_ITEMS: tuple[str, ...] = (
     "Simit",
@@ -75,6 +80,7 @@ MENU_ITEMS: tuple[str, ...] = (
     "Pizza Tost",
     "Çabuk Çorba",
     "Türk Kahvesi",
+    "Çay",
 )
 VALID_MENU_ITEMS = frozenset(MENU_ITEMS)
 
@@ -272,6 +278,8 @@ class PlayerState:
     connected: bool = False
     disconnected_at: datetime | None = None
     last_activity_at: datetime = field(default_factory=db.utc_now)
+    ip_address: str = "unknown"
+    last_chat_at: datetime | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize public player state for room broadcasts and snapshots."""
@@ -429,6 +437,11 @@ class ConnectionManager:
         }
         self._eating_tasks: dict[str, asyncio.Task[Any]] = {}
         self.pending_kick_notices: dict[str, dict[str, str]] = {}
+        self.reports_by_cid: dict[str, set[str]] = {}
+        self.reports_by_ip: dict[str, set[str]] = {}
+        self.banned_client_ids: dict[str, datetime] = {}
+        self.banned_ips: dict[str, datetime] = {}
+        self.banned_nicknames: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
@@ -683,8 +696,25 @@ class ConnectionManager:
             if cid in self.sockets:
                 await self.handle_disconnect(cid, self.sockets.get(cid))
 
+    def is_banned_locked(
+        self, client_id: str, nickname: str, client_ip: str, now: datetime
+    ) -> bool:
+        """Prune expired temporary bans and check whether client/IP/nickname is banned."""
+        for store in (self.banned_client_ids, self.banned_ips, self.banned_nicknames):
+            for key in [k for k, exp in store.items() if exp <= now]:
+                store.pop(key, None)
+
+        if client_id in self.banned_client_ids:
+            return True
+        norm_nick = normalize_nickname(nickname)
+        if norm_nick and norm_nick in self.banned_nicknames:
+            return True
+        if client_ip not in LOCAL_IPS and client_ip in self.banned_ips:
+            return True
+        return False
+
     async def handle_join(
-        self, websocket: WebSocket, data: dict[str, Any]
+        self, websocket: WebSocket, data: dict[str, Any], client_ip: str = "unknown"
     ) -> str | None:
         """Register or reconnect a player, persist profile, and send room snapshot."""
         client_id = str(data.get("client_id") or "").strip()[:64]
@@ -706,6 +736,17 @@ class ConnectionManager:
 
         old_ws: WebSocket | None = None
         async with self._lock:
+            if self.is_banned_locked(client_id, nickname, client_ip, now):
+                await self.send_personal(
+                    websocket,
+                    {
+                        "type": "banned",
+                        "code": "TEMP_BANNED",
+                        "message": BANNED_MESSAGE,
+                    },
+                )
+                return None
+
             if auto_reconnect and client_id in self.pending_kick_notices:
                 kick_notice = self.pending_kick_notices.pop(client_id)
                 await self.send_personal(
@@ -881,6 +922,7 @@ class ConnectionManager:
                 )
                 self.players[client_id] = player
 
+            player.ip_address = client_ip
             snapshot_players = [p.to_public_dict() for p in self.players.values()]
             counts = self.get_counts()
             game_matches = self.get_game_matches_snapshot()
@@ -951,6 +993,20 @@ class ConnectionManager:
         if player is None:
             return
         now = db.utc_now()
+        if (
+            player.last_chat_at is not None
+            and (now - player.last_chat_at).total_seconds() < CHAT_RATE_LIMIT_SECONDS
+        ):
+            await self.send_personal(
+                websocket,
+                {
+                    "type": "error",
+                    "code": "CHAT_RATE_LIMITED",
+                    "message": "Çok hızlı mesaj gönderiyorsun. Lütfen 2 saniye bekle.",
+                },
+            )
+            return
+        player.last_chat_at = now
         player.last_activity_at = now
         await self.broadcast(
             {
@@ -961,6 +1017,119 @@ class ConnectionManager:
                 "ts": db.to_utc_iso(now),
             }
         )
+
+    async def handle_report_player(
+        self, websocket: WebSocket, reporter_id: str, data: dict[str, Any]
+    ) -> None:
+        """Record unique reporter complaint and trigger 30-min ban at 3 unique reports."""
+        target_id = str(
+            data.get("target_client_id") or data.get("target_id") or ""
+        ).strip()[:64]
+        if not target_id or target_id == reporter_id:
+            await self.send_personal(
+                websocket,
+                {"type": "error", "message": "Geçersiz şikayet hedefi."},
+            )
+            return
+
+        now = db.utc_now()
+        ws_kick: WebSocket | None = None
+        stood_ev: dict[str, Any] | None = None
+        left_ev: dict[str, Any] | None = None
+        ban_notice: dict[str, Any] | None = None
+        ack_payload: dict[str, Any] | None = None
+
+        async with self._lock:
+            reporter = self.players.get(reporter_id)
+            target = self.players.get(target_id)
+            if reporter is None or target is None:
+                await self.send_personal(
+                    websocket,
+                    {"type": "error", "message": "Kullanıcı artık odada değil."},
+                )
+                return
+
+            cid_set = self.reports_by_cid.setdefault(target_id, set())
+            ip_set = self.reports_by_ip.setdefault(target_id, set())
+            rep_ip = reporter.ip_address
+            is_duplicate = reporter_id in cid_set or (
+                rep_ip not in LOCAL_IPS and rep_ip in ip_set
+            )
+            if is_duplicate:
+                ack_payload = {
+                    "type": "report_ack",
+                    "target_client_id": target_id,
+                    "duplicate": True,
+                    "message": "Bu kullanıcıyı zaten şikayet ettin.",
+                }
+            else:
+                cid_set.add(reporter_id)
+                if rep_ip not in LOCAL_IPS:
+                    ip_set.add(rep_ip)
+                unique_count = len(cid_set)
+
+                if unique_count < REPORT_BAN_THRESHOLD:
+                    ack_payload = {
+                        "type": "report_ack",
+                        "target_client_id": target_id,
+                        "duplicate": False,
+                        "banned": False,
+                        "report_count": unique_count,
+                        "threshold": REPORT_BAN_THRESHOLD,
+                        "message": "Şikayetin alındı.",
+                    }
+                else:
+                    target_nick = target.nickname
+                    target_ip = target.ip_address
+                    expires_at = now + timedelta(seconds=TEMP_BAN_DURATION_SECONDS)
+                    self.banned_client_ids[target_id] = expires_at
+                    norm_nick = normalize_nickname(target_nick)
+                    if norm_nick:
+                        self.banned_nicknames[norm_nick] = expires_at
+                    if target_ip not in LOCAL_IPS:
+                        self.banned_ips[target_ip] = expires_at
+
+                    self.reports_by_cid.pop(target_id, None)
+                    self.reports_by_ip.pop(target_id, None)
+                    ws_kick, stood_ev, left_ev = await self._kick_player_locked(
+                        target_id, "TEMP_BANNED", BANNED_MESSAGE, now
+                    )
+                    self.pending_kick_notices.pop(target_id, None)
+                    ban_msg = f"{target_nick} topluluk şikayetleri nedeniyle uzaklaştırıldı."
+                    ack_payload = {
+                        "type": "report_ack",
+                        "target_client_id": target_id,
+                        "duplicate": False,
+                        "banned": True,
+                        "message": ban_msg,
+                    }
+                    ban_notice = {
+                        "type": "system_notice",
+                        "code": "COMMUNITY_BAN",
+                        "target_client_id": target_id,
+                        "target_nickname": target_nick,
+                        "message": ban_msg,
+                    }
+
+        if ack_payload is not None:
+            await self.send_personal(websocket, ack_payload)
+        if ws_kick is not None:
+            await self.send_personal(
+                ws_kick,
+                {
+                    "type": "banned",
+                    "code": "TEMP_BANNED",
+                    "message": BANNED_MESSAGE,
+                },
+            )
+            with contextlib.suppress(Exception):
+                await ws_kick.close(code=4001, reason="Geçici uzaklaştırma.")
+        if stood_ev is not None:
+            await self.broadcast(stood_ev)
+        if left_ev is not None:
+            await self.broadcast(left_ev)
+        if ban_notice is not None:
+            await self.broadcast(ban_notice)
 
     async def handle_order_food(
         self, websocket: WebSocket, client_id: str, data: dict[str, Any]

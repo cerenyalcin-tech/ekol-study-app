@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/css/style.css?v=14" />
+  <link rel="stylesheet" href="/static/css/style.css?v=15" />
 </head>
 <body>
   <!-- Fullscreen Pixel-Art Cafeteria Canvas -->
@@ -19,6 +19,13 @@
 
   <!-- In-Game HUD Layer -->
   <div id="hud" class="hud hidden" aria-live="polite">
+    <!-- Subtle Top Safety Notice Strip -->
+    <div id="safety-notice-bar" class="safety-notice-bar" role="note">
+      <span class="safety-notice-text">
+        🛡️ Rahatsız eden kişileri 'Kişiler' listesine basarak susturabilir veya şikayet edip uzaklaştırabilirsin.
+      </span>
+    </div>
+
     <!-- Top Bar -->
     <header class="hud-top">
       <div class="hud-left-cluster">
@@ -26,7 +33,9 @@
           <span class="brand-dot"></span>
           <strong>EKOL</strong>
         </div>
-        <div id="room-counts-pill" class="pill stats-pill">0 Kişi • 0 Çalışıyor</div>
+        <button id="room-counts-pill" class="pill stats-pill stats-btn" type="button" aria-label="Kişiler listesini aç">
+          👥 Kişiler • 0 Kişi • 0 Çalışıyor
+        </button>
         <div id="study-timer-pill" class="pill timer-pill hidden">
           <span class="pulse-dot"></span>
           <span id="study-timer-text">Çalışıyor • 00:00:00</span>
@@ -324,6 +333,17 @@
     </div>
   </div>
 
+  <!-- Online Players / Mute & Report Modal -->
+  <div id="players-modal" class="modal-backdrop hidden">
+    <div class="modal-card players-modal-card" role="dialog" aria-modal="true" aria-labelledby="players-modal-title">
+      <div class="modal-badge">EKOL TOPLULUĞU</div>
+      <h2 id="players-modal-title">Kişiler (Online)</h2>
+      <p class="modal-subtitle">Rahatsız edenleri susturabilir veya şikayet edebilirsin.</p>
+      <div id="players-list" class="players-list"></div>
+      <button id="players-close-btn" class="secondary-btn full-width-btn" type="button">Kapat</button>
+    </div>
+  </div>
+
   <!-- Exit Screen -->
   <div id="exit-screen" class="modal-backdrop hidden">
     <div class="modal-card exit-card" role="dialog" aria-modal="true" aria-labelledby="exit-title">
@@ -334,12 +354,12 @@
     </div>
   </div>
 
-  <script src="/static/js/map_data.js?v=14"></script>
-  <script src="/static/js/sprites.js?v=14"></script>
-  <script src="/static/js/renderer.js?v=14"></script>
-  <script src="/static/js/input.js?v=14"></script>
-  <script src="/static/js/network.js?v=14"></script>
-  <script src="/static/js/radio.js?v=14"></script>
-  <script src="/static/js/app.js?v=14"></script>
+  <script src="/static/js/map_data.js?v=15"></script>
+  <script src="/static/js/sprites.js?v=15"></script>
+  <script src="/static/js/renderer.js?v=15"></script>
+  <script src="/static/js/input.js?v=15"></script>
+  <script src="/static/js/network.js?v=15"></script>
+  <script src="/static/js/radio.js?v=15"></script>
+  <script src="/static/js/app.js?v=15"></script>
 </body>
 </html>

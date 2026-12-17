@@ -306,6 +306,7 @@
     "Pizza Tost",
     "Çabuk Çorba",
     "Türk Kahvesi",
+    "Çay",
   ];
 
   const DRINK_ITEMS = new Set([

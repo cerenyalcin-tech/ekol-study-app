@@ -16,7 +16,28 @@
     HAS_RIBBON: "ekol_has_ribbon",
     HAS_TIE: "ekol_has_tie",
     IOS_TIP_DISMISSED: "ekol_ios_tip_dismissed",
+    MUTED_NICKNAMES: "ekol_muted_nicknames",
   };
+
+  function normalizeNick(raw) {
+    return String(raw || "")
+      .trim()
+      .slice(0, 16)
+      .replace(/İ/g, "i")
+      .replace(/I/g, "ı")
+      .toLowerCase();
+  }
+
+  function loadMutedNicknames() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.MUTED_NICKNAMES);
+      const arr = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(arr)) {
+        return new Set(arr.map(normalizeNick).filter(Boolean));
+      }
+    } catch (_) {}
+    return new Set();
+  }
 
   function readSavedAccessories() {
     const rawR = localStorage.getItem(STORAGE_KEYS.HAS_RIBBON);
@@ -149,6 +170,10 @@
   const breakPickerCancelBtn = document.getElementById("break-picker-cancel-btn");
   const breakPickerStartBtn = document.getElementById("break-picker-start-btn");
 
+  const playersModal = document.getElementById("players-modal");
+  const playersListEl = document.getElementById("players-list");
+  const playersCloseBtn = document.getElementById("players-close-btn");
+
   const exitScreen = document.getElementById("exit-screen");
   const exitTitle = document.getElementById("exit-title");
   const exitSummary = document.getElementById("exit-summary");
@@ -193,6 +218,26 @@
 
   const remotePlayers = new Map();
   const gameMatches = new Map();
+  const mutedNicknames = loadMutedNicknames();
+  const reportedClientIds = new Set();
+  let lastModalOpenedAtMs = 0;
+
+  function markModalOpened() {
+    lastModalOpenedAtMs = performance.now();
+  }
+
+  function isWithinModalOpenGuard() {
+    return performance.now() - lastModalOpenedAtMs < 200;
+  }
+
+  function saveMutedNicknames() {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.MUTED_NICKNAMES,
+        JSON.stringify(Array.from(mutedNicknames))
+      );
+    } catch (_) {}
+  }
   let localPlayer = {
     client_id: clientId,
     nickname: savedNickname || "Öğrenci",
@@ -386,6 +431,7 @@
       !cashierModal.classList.contains("hidden") ||
       !studyPickerModal.classList.contains("hidden") ||
       !breakPickerModal.classList.contains("hidden") ||
+      (playersModal && !playersModal.classList.contains("hidden")) ||
       !exitScreen.classList.contains("hidden")
     );
   }
@@ -419,7 +465,7 @@
   }
 
   if (recenterCamBtn) {
-    recenterCamBtn.addEventListener("pointerdown", (e) => {
+    recenterCamBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       cancelPanAndRecenter();
@@ -427,7 +473,16 @@
   }
 
   canvas.addEventListener("pointerdown", (e) => {
-    if (!inRoom || isAnyModalOpen() || e.target !== canvas || panPointerId !== null) return;
+    if (!inRoom || isAnyModalOpen() || panPointerId !== null) return;
+    if (
+      e.target !== canvas ||
+      (e.target &&
+        e.target.closest(
+          ".hud, .modal-backdrop, .modal-card, .chat-widget, .radio-widget, .touch-cluster, button, input, label"
+        ))
+    ) {
+      return;
+    }
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
     panPointerId = e.pointerId;
@@ -717,7 +772,135 @@
 
   function updateRoomCounts(counts) {
     if (!counts || !countsPill) return;
-    countsPill.textContent = `${counts.online ?? 0} Kişi • ${counts.studying ?? 0} Çalışıyor`;
+    countsPill.textContent = `👥 Kişiler • ${counts.online ?? 0} Kişi • ${counts.studying ?? 0} Çalışıyor`;
+  }
+
+  function applyMuteToChatLog() {
+    if (!chatMessagesEl) return;
+    for (const row of Array.from(chatMessagesEl.children)) {
+      const norm = row.dataset.normNick;
+      if (norm) {
+        row.classList.toggle("hidden", mutedNicknames.has(norm));
+      }
+    }
+  }
+
+  function toggleMutePlayer(nickname, targetClientId) {
+    const norm = normalizeNick(nickname);
+    if (!norm) return;
+    const willMute = !mutedNicknames.has(norm);
+    if (willMute) {
+      mutedNicknames.add(norm);
+      if (targetClientId) renderer.speechBubbles.delete(targetClientId);
+      showToast(`${nickname} susturuldu.`);
+    } else {
+      mutedNicknames.delete(norm);
+      showToast(`${nickname} susturması kaldırıldı.`);
+    }
+    saveMutedNicknames();
+    applyMuteToChatLog();
+    renderPlayersModalList();
+  }
+
+  function renderPlayersModalList() {
+    if (!playersListEl) return;
+    playersListEl.innerHTML = "";
+
+    const everyone = [
+      { ...localPlayer, isSelf: true },
+      ...Array.from(remotePlayers.values())
+        .sort((a, b) => (a.nickname || "").localeCompare(b.nickname || "", "tr"))
+        .map((rp) => ({ ...rp, isSelf: false })),
+    ];
+
+    for (const person of everyone) {
+      const row = document.createElement("div");
+      row.className = "player-row";
+
+      const info = document.createElement("div");
+      info.className = "player-row-info";
+      const dot = document.createElement("span");
+      dot.className = `player-status-dot${person.is_studying ? " is-studying" : ""}`;
+      dot.title = person.is_studying ? "Çalışıyor" : "Kafeteryada";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "player-row-name";
+      nameSpan.textContent = person.nickname || "Öğrenci";
+      info.appendChild(dot);
+      info.appendChild(nameSpan);
+      row.appendChild(info);
+
+      const actions = document.createElement("div");
+      actions.className = "player-row-actions";
+
+      if (person.isSelf) {
+        const selfBadge = document.createElement("span");
+        selfBadge.className = "player-self-badge";
+        selfBadge.textContent = "Sen";
+        actions.appendChild(selfBadge);
+      } else {
+        const isMuted = mutedNicknames.has(normalizeNick(person.nickname));
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.className = `player-action-btn player-mute-btn${isMuted ? " is-muted" : ""}`;
+        muteBtn.textContent = isMuted ? "Sesi Aç" : "Sustur";
+        muteBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isWithinModalOpenGuard()) return;
+          toggleMutePlayer(person.nickname, person.client_id);
+        });
+
+        const isReported = reportedClientIds.has(person.client_id);
+        const reportBtn = document.createElement("button");
+        reportBtn.type = "button";
+        reportBtn.className = "player-action-btn player-report-btn";
+        reportBtn.textContent = isReported ? "Şikayet Edildi" : "Şikayet / Banla";
+        reportBtn.disabled = isReported;
+        reportBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isWithinModalOpenGuard() || reportedClientIds.has(person.client_id)) return;
+          reportedClientIds.add(person.client_id);
+          reportBtn.disabled = true;
+          reportBtn.textContent = "Şikayet Edildi";
+          network.sendReportPlayer(person.client_id);
+        });
+
+        actions.appendChild(muteBtn);
+        actions.appendChild(reportBtn);
+      }
+
+      row.appendChild(actions);
+      playersListEl.appendChild(row);
+    }
+  }
+
+  function openPlayersModal() {
+    if (!playersModal || !inRoom) return;
+    renderPlayersModalList();
+    markModalOpened();
+    playersModal.classList.remove("hidden");
+  }
+
+  if (countsPill) {
+    countsPill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openPlayersModal();
+    });
+  }
+
+  if (playersCloseBtn && playersModal) {
+    playersCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
+      playersModal.classList.add("hidden");
+    });
+  }
+
+  if (playersModal) {
+    playersModal.addEventListener("click", (e) => {
+      if (e.target === playersModal && !isWithinModalOpenGuard()) {
+        playersModal.classList.add("hidden");
+      }
+    });
   }
 
   function getGameCounts() {
@@ -982,6 +1165,7 @@
   function openStudyPickerModal(seat) {
     if (!studyPickerModal || !seat) return;
     pendingStudySeat = seat;
+    markModalOpened();
     studyPickerModal.classList.remove("hidden");
     // Position scroll-snap drums after modal is visible so scrollTop applies accurately
     requestAnimationFrame(() => {
@@ -993,6 +1177,7 @@
 
   function openBreakPickerModal() {
     if (!breakPickerModal) return;
+    markModalOpened();
     breakPickerModal.classList.remove("hidden");
     requestAnimationFrame(() => {
       breakMinWheel.setValue(10, false);
@@ -1001,14 +1186,18 @@
   }
 
   if (studyPickerCancelBtn) {
-    studyPickerCancelBtn.addEventListener("click", () => {
+    studyPickerCancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       pendingStudySeat = null;
       studyPickerModal.classList.add("hidden");
     });
   }
 
   if (studyPickerStartBtn) {
-    studyPickerStartBtn.addEventListener("click", () => {
+    studyPickerStartBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       const seat = pendingStudySeat;
       pendingStudySeat = null;
       studyPickerModal.classList.add("hidden");
@@ -1056,13 +1245,17 @@
   }
 
   if (breakPickerCancelBtn) {
-    breakPickerCancelBtn.addEventListener("click", () => {
+    breakPickerCancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       breakPickerModal.classList.add("hidden");
     });
   }
 
   if (breakPickerStartBtn) {
-    breakPickerStartBtn.addEventListener("click", () => {
+    breakPickerStartBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       breakPickerModal.classList.add("hidden");
       if (!inRoom || !localPlayer.is_studying) return;
       const breakMinutes = Math.max(1, Math.min(30, breakMinWheel.getValue()));
@@ -1251,8 +1444,8 @@
     }
   }
 
-  // Single event handler on primary action button (prevents pointerdown + click double-fire)
-  primaryActionBtn.addEventListener("pointerdown", (e) => {
+  // Use click handler on UI action buttons (fixes Mobile Firefox modal ghost-dismiss on pointerdown)
+  primaryActionBtn.addEventListener("click", (e) => {
     if (primaryActionBtn.disabled) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1261,7 +1454,7 @@
 
   if (gameActionBtn) {
     let lastGameActionMs = 0;
-    gameActionBtn.addEventListener("pointerdown", (e) => {
+    gameActionBtn.addEventListener("click", (e) => {
       if (gameActionBtn.disabled || !inRoom || !localPlayer.game_id) {
         return;
       }
@@ -1295,7 +1488,9 @@
       btn.type = "button";
       btn.className = "menu-item-btn";
       btn.innerHTML = `<span>${item}</span><span class="menu-item-price">0 TL</span>`;
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (isWithinModalOpenGuard()) return;
         localPlayer.order_item = item;
         localPlayer.order_paid = false;
         menuModal.classList.add("hidden");
@@ -1310,12 +1505,23 @@
 
   function openMenuModal() {
     if (!menuModal) return;
+    markModalOpened();
     menuModal.classList.remove("hidden");
   }
 
   if (menuCloseBtn) {
-    menuCloseBtn.addEventListener("click", () => {
+    menuCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       menuModal.classList.add("hidden");
+    });
+  }
+
+  if (menuModal) {
+    menuModal.addEventListener("click", (e) => {
+      if (e.target === menuModal && !isWithinModalOpenGuard()) {
+        menuModal.classList.add("hidden");
+      }
     });
   }
 
@@ -1325,19 +1531,23 @@
     cashierItemBtn.textContent = localPlayer.order_item;
     cashierItemBtn.classList.remove("is-selected");
     cashierPayBox.classList.add("hidden");
+    markModalOpened();
     cashierModal.classList.remove("hidden");
   }
 
   if (cashierItemBtn) {
-    cashierItemBtn.addEventListener("click", () => {
+    cashierItemBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       cashierItemBtn.classList.add("is-selected");
       cashierPayBox.classList.remove("hidden");
     });
   }
 
   if (cashierPayBtn) {
-    cashierPayBtn.addEventListener("click", () => {
-      if (!localPlayer.order_item) return;
+    cashierPayBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard() || !localPlayer.order_item) return;
       const item = localPlayer.order_item;
       localPlayer.order_paid = true;
       cashierModal.classList.add("hidden");
@@ -1348,22 +1558,42 @@
   }
 
   if (cashierCloseBtn) {
-    cashierCloseBtn.addEventListener("click", () => {
+    cashierCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       cashierModal.classList.add("hidden");
     });
   }
 
+  if (cashierModal) {
+    cashierModal.addEventListener("click", (e) => {
+      if (e.target === cashierModal && !isWithinModalOpenGuard()) {
+        cashierModal.classList.add("hidden");
+      }
+    });
+  }
+
   // Collapsible Short-Message Chat (Max 10 Words)
-  function appendChatLog(nickname, text) {
+  function appendChatLog(nickname, text, isSystem = false) {
     if (!chatMessagesEl) return;
     const row = document.createElement("div");
-    row.className = "chat-msg-row";
-    const nickSpan = document.createElement("span");
-    nickSpan.className = "chat-msg-nick";
-    nickSpan.textContent = `${nickname}:`;
-    const bodyNode = document.createTextNode(` ${text}`);
-    row.appendChild(nickSpan);
-    row.appendChild(bodyNode);
+    if (isSystem) {
+      row.className = "chat-msg-row chat-msg-system";
+      row.textContent = text;
+    } else {
+      const norm = normalizeNick(nickname);
+      row.className = "chat-msg-row";
+      if (norm) {
+        row.dataset.normNick = norm;
+        if (mutedNicknames.has(norm)) row.classList.add("hidden");
+      }
+      const nickSpan = document.createElement("span");
+      nickSpan.className = "chat-msg-nick";
+      nickSpan.textContent = `${nickname}:`;
+      const bodyNode = document.createTextNode(` ${text}`);
+      row.appendChild(nickSpan);
+      row.appendChild(bodyNode);
+    }
     chatMessagesEl.appendChild(row);
     while (chatMessagesEl.children.length > 40) {
       chatMessagesEl.removeChild(chatMessagesEl.firstChild);
@@ -1386,11 +1616,13 @@
   }
 
   if (chatToggleBtn && chatPanel) {
-    chatToggleBtn.addEventListener("click", () => {
+    chatToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       const willOpen = chatPanel.classList.contains("hidden");
       chatPanel.classList.toggle("hidden", !willOpen);
       chatToggleBtn.setAttribute("aria-expanded", String(willOpen));
       if (willOpen) {
+        markModalOpened();
         if (chatUnreadDot) chatUnreadDot.classList.add("hidden");
         if (chatInput) chatInput.focus();
       }
@@ -1398,7 +1630,9 @@
   }
 
   if (chatCloseBtn && chatPanel) {
-    chatCloseBtn.addEventListener("click", () => {
+    chatCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isWithinModalOpenGuard()) return;
       chatPanel.classList.add("hidden");
       if (chatToggleBtn) chatToggleBtn.setAttribute("aria-expanded", "false");
     });
@@ -1439,6 +1673,7 @@
     cashierModal.classList.add("hidden");
     studyPickerModal.classList.add("hidden");
     breakPickerModal.classList.add("hidden");
+    if (playersModal) playersModal.classList.add("hidden");
     if (graceBannerEl) graceBannerEl.classList.add("hidden");
     if (exitTitle) exitTitle.textContent = "EKOL'den çıkış yapıldı. Tekrar görüşmek üzere!";
     exitSummary.textContent =
@@ -1556,6 +1791,9 @@
         refreshMiniAvatar();
         updateTimerPill();
         updateActionButtons();
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
+        }
         break;
       }
 
@@ -1569,6 +1807,9 @@
           });
         }
         updateRoomCounts(msg.counts);
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
+        }
         break;
       }
 
@@ -1700,6 +1941,7 @@
         break;
       }
 
+      case "banned":
       case "kicked": {
         inRoom = false;
         hasInitializedLocalPos = false;
@@ -1723,8 +1965,12 @@
         cashierModal.classList.add("hidden");
         studyPickerModal.classList.add("hidden");
         breakPickerModal.classList.add("hidden");
+        if (playersModal) playersModal.classList.add("hidden");
         if (graceBannerEl) graceBannerEl.classList.add("hidden");
-        if (exitTitle) exitTitle.textContent = "EKOL'den Çıkarıldın";
+        if (exitTitle) {
+          exitTitle.textContent =
+            msg.type === "banned" ? "Geçici Uzaklaştırma" : "EKOL'den Çıkarıldın";
+        }
         exitSummary.textContent =
           msg.message || "Oturum süren dolduğu için EKOL'den çıkarıldın.";
         exitScreen.classList.remove("hidden");
@@ -1815,14 +2061,43 @@
             );
           }
         }
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
+        }
         break;
       }
 
       case "chat_message": {
-        appendChatLog(msg.nickname || "Öğrenci", msg.text || "");
+        const senderNick = msg.nickname || "Öğrenci";
+        if (mutedNicknames.has(normalizeNick(senderNick))) {
+          break;
+        }
+        appendChatLog(senderNick, msg.text || "");
         renderer.setSpeechBubble(msg.client_id, msg.text || "");
         if (chatPanel && chatPanel.classList.contains("hidden") && chatUnreadDot) {
           chatUnreadDot.classList.remove("hidden");
+        }
+        break;
+      }
+
+      case "report_ack": {
+        if (msg.target_client_id) {
+          reportedClientIds.add(msg.target_client_id);
+        }
+        if (msg.message) showToast(msg.message);
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
+        }
+        break;
+      }
+
+      case "system_notice": {
+        if (msg.message) {
+          showToast(msg.message);
+          appendChatLog("", `🛡️ ${msg.message}`, true);
+        }
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
         }
         break;
       }
@@ -1926,6 +2201,9 @@
         remotePlayers.delete(msg.client_id);
         updateRoomCounts(msg.counts);
         updateActionButtons();
+        if (playersModal && !playersModal.classList.contains("hidden")) {
+          renderPlayersModalList();
+        }
         break;
       }
 
@@ -2193,7 +2471,8 @@
   });
 
   // Profile Edit Modal
-  profileBtn.addEventListener("click", () => {
+  profileBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
     profileNicknameInput.value = localPlayer.nickname;
     profileAvatarPicker.set(localPlayer.avatar_type);
     profileAccessoryPicker.set(Boolean(localPlayer.has_ribbon), Boolean(localPlayer.has_tie));
@@ -2203,10 +2482,13 @@
     )}`;
     profileNicknameInput.classList.remove("is-invalid");
     profileError.classList.add("hidden");
+    markModalOpened();
     profileModal.classList.remove("hidden");
   });
 
-  profileCancelBtn.addEventListener("click", () => {
+  profileCancelBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isWithinModalOpenGuard()) return;
     pendingProfileModalUpdate = false;
     profileNicknameInput.classList.remove("is-invalid");
     profileModal.classList.add("hidden");

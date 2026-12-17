@@ -20,6 +20,25 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+button,
+input[type="button"],
+input[type="submit"],
+.pill-btn,
+.icon-btn,
+.action-btn,
+.radio-btn,
+.chat-toggle-btn,
+.menu-item-btn,
+.cashier-item-btn,
+.avatar-card,
+.accessory-check-card,
+.primary-submit-btn,
+.secondary-btn,
+.stats-btn,
+.player-action-btn {
+  touch-action: manipulation;
+}
+
 html,
 body {
   margin: 0;
@@ -61,9 +80,46 @@ body {
   z-index: 10;
 }
 
+.safety-notice-bar {
+  position: absolute;
+  top: var(--safe-top);
+  left: 0;
+  right: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  background: rgba(24, 18, 15, 0.72);
+  border-bottom: 1px solid rgba(247, 207, 160, 0.22);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  z-index: 14;
+}
+
+.safety-notice-text {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3dec2;
+}
+
+@media (max-width: 680px) {
+  .safety-notice-bar {
+    justify-content: flex-start;
+    padding: 0;
+  }
+  .safety-notice-text {
+    padding-left: 100%;
+    animation: ekol-marquee 20s linear infinite;
+  }
+}
+
 .hud-top {
   position: absolute;
-  top: calc(10px + var(--safe-top));
+  top: calc(28px + var(--safe-top));
   left: calc(10px + var(--safe-left));
   right: calc(10px + var(--safe-right));
   display: flex;
@@ -94,6 +150,21 @@ body {
   font-weight: 700;
   color: var(--ekol-cream);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+}
+
+.stats-btn {
+  cursor: pointer;
+  border-color: rgba(247, 207, 160, 0.52);
+  transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.stats-btn:hover {
+  border-color: var(--ekol-orange);
+  background: rgba(46, 33, 27, 0.94);
+}
+
+.stats-btn:active {
+  transform: translateY(1px);
 }
 
 .brand-pill {
@@ -212,7 +283,7 @@ body {
 /* iOS Tip Banner */
 .ios-tip {
   position: absolute;
-  top: calc(56px + var(--safe-top));
+  top: calc(74px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   max-width: min(92vw, 430px);
@@ -243,7 +314,7 @@ body {
 /* Toast & Winner Announcement Banner */
 .toast {
   position: absolute;
-  top: calc(64px + var(--safe-top));
+  top: calc(82px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   padding: 8px 16px;
@@ -260,7 +331,7 @@ body {
 
 .grace-banner {
   position: absolute;
-  top: calc(62px + var(--safe-top));
+  top: calc(80px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   max-width: min(92vw, 410px);
@@ -279,7 +350,7 @@ body {
 
 .recenter-cam-btn {
   position: absolute;
-  top: calc(54px + var(--safe-top));
+  top: calc(74px + var(--safe-top));
   right: calc(10px + var(--safe-right));
   border-color: rgba(244, 180, 76, 0.82);
   background: rgba(34, 24, 18, 0.92);
@@ -292,7 +363,7 @@ body {
 
 .goal-banner {
   position: absolute;
-  top: calc(102px + var(--safe-top));
+  top: calc(120px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   padding: 9px 20px;
@@ -317,7 +388,7 @@ body {
 
 .winner-banner {
   position: absolute;
-  top: calc(104px + var(--safe-top));
+  top: calc(122px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   max-width: min(90vw, 380px);
@@ -434,6 +505,13 @@ body {
   color: #ffba75;
   font-weight: 800;
   margin-right: 4px;
+}
+
+.chat-msg-system {
+  color: #ffb8b3;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-style: italic;
 }
 
 .chat-form {
@@ -1051,6 +1129,104 @@ body {
 
 .menu-modal-card {
   width: min(94vw, 430px);
+}
+
+.players-modal-card {
+  width: min(94vw, 420px);
+}
+
+.players-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 48vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+  padding-right: 2px;
+}
+
+.player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 224, 190, 0.22);
+  background: #201815;
+}
+
+.player-row-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff6ea;
+}
+
+.player-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #9ca3af;
+  flex-shrink: 0;
+}
+
+.player-status-dot.is-studying {
+  background: #4ce07a;
+}
+
+.player-self-badge {
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(232, 119, 53, 0.22);
+  border: 1px solid rgba(232, 119, 53, 0.55);
+  color: #ffca99;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.player-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.player-action-btn {
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(255, 224, 190, 0.28);
+  background: #2b211d;
+  color: #f7eadb;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.player-mute-btn.is-muted {
+  border-color: #f59e0b;
+  background: rgba(180, 102, 16, 0.35);
+  color: #ffe2a8;
+}
+
+.player-report-btn {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(110, 26, 26, 0.55);
+  color: #ffd3cf;
+}
+
+.player-report-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .menu-list {

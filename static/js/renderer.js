@@ -692,7 +692,9 @@
             ctx.drawImage(S.table, table.cx - 36, table.cy - 27);
             for (const { seat, occupant } of activeSpots) {
               if (occupant.is_eating) {
-                if (MapData.isDrinkItem(occupant.order_item)) {
+                if (occupant.order_item === "Çay") {
+                  ctx.drawImage(S.teaGlass, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 8));
+                } else if (MapData.isDrinkItem(occupant.order_item)) {
                   ctx.drawImage(S.coffeeCup, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 7));
                 } else {
                   ctx.drawImage(S.foodPlate, Math.round(seat.cup_x - 7), Math.round(seat.cup_y - 5));

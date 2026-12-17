@@ -266,6 +266,10 @@
       return this._sendRaw({ type: "chat", text });
     }
 
+    sendReportPlayer(targetClientId) {
+      return this._sendRaw({ type: "report_player", target_client_id: targetClientId });
+    }
+
     sendOrderFood(item) {
       return this._sendOrQueue({ type: "order_food", item });
     }

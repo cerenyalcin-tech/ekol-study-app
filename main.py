@@ -162,6 +162,18 @@ async def get_user_profile(client_id: str) -> JSONResponse:
     )
 
 
+def _extract_client_ip(websocket: WebSocket) -> str:
+    """Resolve client IP behind reverse proxy headers cleanly."""
+    forwarded = websocket.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    if websocket.client and websocket.client.host:
+        return websocket.client.host
+    return "unknown"
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Handle real-time multiplayer state, study sessions, and heartbeats."""
@@ -187,7 +199,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 continue
 
             if msg_type == "join":
-                joined_id = await manager.handle_join(websocket, data)
+                joined_id = await manager.handle_join(
+                    websocket, data, client_ip=_extract_client_ip(websocket)
+                )
                 if joined_id:
                     client_id = joined_id
                 continue
@@ -203,6 +217,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.handle_move(client_id, data)
             elif msg_type == "chat":
                 await manager.handle_chat(websocket, client_id, data)
+            elif msg_type == "report_player":
+                await manager.handle_report_player(websocket, client_id, data)
             elif msg_type == "order_food":
                 await manager.handle_order_food(websocket, client_id, data)
             elif msg_type == "pay_food":

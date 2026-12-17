@@ -495,8 +495,9 @@ def test_canteen_order_pay_eat_and_autostand_flow(
     """Verify full food order -> cashier pay -> table eating -> auto-stand -> normal study."""
     import time
 
-    assert len(MENU_ITEMS) == 18
+    assert len(MENU_ITEMS) == 19
     assert "Full Karışık Bazlama Tost" in MENU_ITEMS
+    assert "Çay" in MENU_ITEMS
     monkeypatch.setattr(game_state, "EATING_DURATION_SECONDS", 0.25)
 
     with test_client.websocket_connect("/ws") as ws1:
@@ -843,3 +844,163 @@ def test_break_warning_expiry_autokick_and_idle_cleanup(test_client: TestClient)
         assert kicked_grace["type"] == "kicked"
         assert kicked_grace["code"] == "GRACE_EXPIRED"
         assert "g-1" not in ekol_main.manager.players
+
+
+def test_turkish_tea_order_lock_and_drink_flow(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify 'Çay' order, unpaid lock on sit/play, payment, and sitting to drink."""
+    import time
+
+    monkeypatch.setattr(game_state, "EATING_DURATION_SECONDS", 0.2)
+
+    with test_client.websocket_connect("/ws") as ws1:
+        ws1.send_json(
+            {"type": "join", "client_id": "tea-1", "nickname": "Demet", "avatar_type": "female"}
+        )
+        ws1.receive_json()
+
+        ws1.send_json({"type": "order_food", "item": "Çay"})
+        ordered = ws1.receive_json()
+        assert ordered["order_item"] == "Çay"
+        assert ordered["order_paid"] is False
+
+        # Unpaid lock rejects sitting & playing
+        ws1.send_json({"type": "sit", "seat_id": "t05_tl"})
+        assert ws1.receive_json()["code"] == "UNPAID_ORDER"
+        ws1.send_json({"type": "play", "game_id": "billiards_1"})
+        assert ws1.receive_json()["code"] == "UNPAID_ORDER"
+
+        # Pay at cashier -> sit & drink Çay
+        ws1.send_json({"type": "pay_food", "item": "Çay"})
+        paid = ws1.receive_json()
+        assert paid["order_paid"] is True
+
+        ws1.send_json({"type": "sit", "seat_id": "t05_tl"})
+        drinking = ws1.receive_json()
+        assert drinking["type"] == "player_eating_started"
+        assert drinking["order_item"] == "Çay"
+
+        time.sleep(0.28)
+        finished = ws1.receive_json()
+        assert finished["type"] == "player_eating_finished"
+        assert ekol_main.manager.players["tea-1"].order_item is None
+
+
+def test_chat_rate_limit_and_community_auto_ban(test_client: TestClient):
+    """Verify 2s chat rate limit, unique-reporter deduplication, and 3-report 30m ban."""
+    with (
+        test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.10"}) as ws_troll,
+        test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.11"}) as ws_r1,
+        test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.12"}) as ws_r2,
+        test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.13"}) as ws_r3,
+    ):
+        for ws, cid, nick in (
+            (ws_troll, "troll-1", "TrollUser"),
+            (ws_r1, "rep-1", "Rapor1"),
+            (ws_r2, "rep-2", "Rapor2"),
+            (ws_r3, "rep-3", "Rapor3"),
+        ):
+            ws.send_json(
+                {"type": "join", "client_id": cid, "nickname": nick, "avatar_type": "male"}
+            )
+            ws.receive_json()
+
+        # Drain player_joined messages cleanly
+        for _ in range(3):
+            ws_troll.receive_json()
+        for _ in range(2):
+            ws_r1.receive_json()
+        ws_r2.receive_json()
+
+        # Chat rate limit: 1st message broadcasts, immediate 2nd message rejected
+        ws_troll.send_json({"type": "chat", "text": "Selam"})
+        for ws in (ws_troll, ws_r1, ws_r2, ws_r3):
+            c = ws.receive_json()
+            assert c["type"] == "chat_message"
+            assert c["text"] == "Selam"
+
+        ws_troll.send_json({"type": "chat", "text": "Spam mesajı"})
+        rate_err = ws_troll.receive_json()
+        assert rate_err["type"] == "error"
+        assert rate_err["code"] == "CHAT_RATE_LIMITED"
+
+        # 1st unique report (Rapor1)
+        ws_r1.send_json({"type": "report_player", "target_client_id": "troll-1"})
+        ack1 = ws_r1.receive_json()
+        assert ack1["type"] == "report_ack"
+        assert ack1["duplicate"] is False
+        assert ack1["banned"] is False
+        assert ack1["report_count"] == 1
+
+        # Duplicate report from same reporter (and another socket sharing Rapor1's IP) rejected
+        ws_r1.send_json({"type": "report_player", "target_client_id": "troll-1"})
+        dup1 = ws_r1.receive_json()
+        assert dup1["type"] == "report_ack"
+        assert dup1["duplicate"] is True
+
+        with test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.11"}) as ws_ipdup:
+            ws_ipdup.send_json(
+                {"type": "join", "client_id": "rep-ipdup", "nickname": "RaporIp", "avatar_type": "female"}
+            )
+            ws_ipdup.receive_json()
+            for ws in (ws_troll, ws_r1, ws_r2, ws_r3):
+                ws.receive_json()  # player_joined
+            ws_ipdup.send_json({"type": "report_player", "target_client_id": "troll-1"})
+            dup_ip = ws_ipdup.receive_json()
+            assert dup_ip["duplicate"] is True
+        for ws in (ws_troll, ws_r1, ws_r2, ws_r3):
+            ws.send_json({"type": "ping"})
+            while ws.receive_json()["type"] != "pong":
+                pass
+
+        # 2nd unique report (Rapor2) -> still not banned yet
+        ws_r2.send_json({"type": "report_player", "target_client_id": "troll-1"})
+        ack2 = ws_r2.receive_json()
+        assert ack2["report_count"] == 2
+        assert ack2["banned"] is False
+
+        # 3rd unique report (Rapor3) -> triggers community auto-ban + room notice
+        ws_r3.send_json({"type": "report_player", "target_client_id": "troll-1"})
+        ack3 = ws_r3.receive_json()
+        assert ack3["type"] == "report_ack"
+        assert ack3["banned"] is True
+
+        banned_msg = ws_troll.receive_json()
+        assert banned_msg["type"] == "banned"
+        assert banned_msg["code"] == "TEMP_BANNED"
+        assert "troll-1" not in ekol_main.manager.players
+
+        # Remaining players receive player_left + system_notice
+        for ws in (ws_r1, ws_r2, ws_r3):
+            msgs = [ws.receive_json(), ws.receive_json()]
+            assert any(m["type"] == "player_left" and m["client_id"] == "troll-1" for m in msgs)
+            assert any(
+                m["type"] == "system_notice" and "TrollUser topluluk şikayetleri nedeniyle uzaklaştırıldı." in m["message"]
+                for m in msgs
+            )
+
+        # Banned client_id, nickname, and IP are all blocked on reconnect
+        with test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.99"}) as ws_re_id:
+            ws_re_id.send_json(
+                {"type": "join", "client_id": "troll-1", "nickname": "YeniAd", "avatar_type": "male"}
+            )
+            b1 = ws_re_id.receive_json()
+            assert b1["type"] == "banned"
+            assert b1["code"] == "TEMP_BANNED"
+
+        with test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.10"}) as ws_re_ip:
+            ws_re_ip.send_json(
+                {"type": "join", "client_id": "other-id", "nickname": "BaskaBirAd", "avatar_type": "male"}
+            )
+            b2 = ws_re_ip.receive_json()
+            assert b2["type"] == "banned"
+            assert b2["code"] == "TEMP_BANNED"
+
+        with test_client.websocket_connect("/ws", headers={"x-forwarded-for": "10.0.0.98"}) as ws_re_nick:
+            ws_re_nick.send_json(
+                {"type": "join", "client_id": "other-id-2", "nickname": "trolluser", "avatar_type": "male"}
+            )
+            b3 = ws_re_nick.receive_json()
+            assert b3["type"] == "banned"
+            assert b3["code"] == "TEMP_BANNED"
